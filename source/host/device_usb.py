@@ -384,6 +384,10 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
                         send(ERROR, sequence)
                         continue
                     clear_turn()
+                    if voice is not None and not voice.has_key():
+                        send(ERROR, sequence)
+                        notify('voice-error', '语音助手需要 DeepSeek API Key，麦克风直通不受影响')
+                        continue
                     if hasattr(pipe, 'ensure_warm'):
                         pipe.ensure_warm()
                     turn, expected = sequence, (sequence + 1) & 0xffffffff
@@ -436,6 +440,14 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
         pass
     finally:
         clear_turn()
+        if stop.is_set() and first_ready_emitted and hub.board_capabilities()['caps'] & CAP_SYS_MIC:
+            # Best effort on a live link; the board also expires the lease on lost USB.
+            try:
+                send(MIC_STREAM_CTRL, 0, MIC_CTRL_PAYLOAD.pack(0))
+                if not hub.voice_wake:
+                    send(HELLO, session, b'\x01')
+            except (serial.SerialException, OSError):
+                pass
         hub.on_session_reset('')
         if on_device_lost and first_ready_emitted:
             on_device_lost(name)

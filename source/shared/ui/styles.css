@@ -77,6 +77,12 @@ html, body {
   padding: 0 8px 0 22px;
 }
 
+/* AppKit provides the native traffic lights; the rest of the window stays shared. */
+.mac-host .titlebar { padding-left: 82px; }
+.mac-host .window-controls { display: none; }
+.mac-host .seg3-tab:disabled,
+.mac-host .flyout-mode-btn:disabled { opacity: .52; cursor: not-allowed; }
+
 .titlebar-brand {
   display: flex;
   align-items: center;

@@ -188,7 +188,7 @@
               <div class="card-head-inline">
                 <div class="title-with-hint">
                   <h3 class="section-title">自然语言筛选规则</h3>
-                  <span class="subtle-meta">命中即变形上屏，旧通知自动去重</span>
+                  <span class="subtle-meta" id="rule-detail">命中即变形上屏，旧通知自动去重</span>
                 </div>
                 <span class="live-mode-tag" id="rule-ver-badge">v1</span>
               </div>
@@ -217,7 +217,7 @@
             <div class="card-head-inline">
               <div>
                 <h3 class="section-title">云端密钥与语音配对</h3>
-                <p class="card-subtitle">凭据使用系统 DPAPI 本机加密保存，驱动通知语义筛选与唤醒对话</p>
+                <p class="card-subtitle" id="credentials-detail">凭据使用系统 DPAPI 本机加密保存，驱动通知语义筛选与唤醒对话</p>
               </div>
               <span class="status-chip" id="paired-badge">待检测</span>
             </div>
@@ -232,7 +232,7 @@
 
             <div class="form-group">
               <div class="form-label-row">
-                <label class="form-label" for="input-pairing">BaoCode 一次性配对链接（选填，不影响麦克风与通知）</label>
+                <label class="form-label" for="input-pairing" id="pairing-label">BaoCode 一次性配对链接（选填，不影响麦克风与通知）</label>
               </div>
               <input type="password" class="m3-input" id="input-pairing" autocomplete="off" spellcheck="false" placeholder="已配对可留空；首次绑定粘贴配对链接" />
             </div>

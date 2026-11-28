@@ -153,7 +153,7 @@ class DeepSeekRuleEngine:
             disabled = set(self._disabled_sources)
             active_rules = [r['text'] for r in self._rules if r.get('enabled') and r.get('text')]
         if paused:
-            return None, version, active_rules, '小智唤醒模式中，已自动静默通知'
+            return None, version, active_rules, '通知转发已暂停'
         candidates_low = {s.lower() for s in (brand, app_id, app_name) if s}
         if candidates_low & disabled:
             return None, version, active_rules, f'已屏蔽该应用通知（{app_name}）'

@@ -30,20 +30,43 @@ dart pub get
 
 ## 桌面客户端
 
-Windows 使用 `desktop/windows/iScreen.exe`。macOS 在 Mac 上执行 `desktop/macos/build.sh`，然后打开生成的 `iScreen.app`。
+Windows 使用 `desktop/windows/iScreen.exe`。macOS 13+ 在本目录执行 `bash desktop/macos/build.sh --run`，直接打开菜单栏客户端的设置窗口。两端的主窗口与快捷弹窗使用同一套共享前端。macOS 构建需要 Xcode Command Line Tools 和带 `pip` 的 Python 3.9+，PySerial 随应用包构建。macOS 的 USB 串口枚举和麦克风直通无需配对或填写 API Key；使用语音助手和通知筛选需要在「云端配对」保存 DeepSeek API Key。
 
 设置窗口包含以下内容。
 
 - USB 设备发现和当前连接状态
 - BaoCode 一次性配对链接
-- DeepSeek API Key
-- 是否启用板载「小智同学」唤醒
+- DeepSeek API Key 和账户余额
+- 通知来源、自然语言筛选规则和最近通知记录
+- 登录时启动、外观以及后台内存清理
+- 两端都支持圆屏麦克风直通及自动切换；macOS 默认使用板载「小智同学」唤醒，直通需要 Core Audio 识别可用端点
 
-配对状态由桥接程序保存到当前用户的本地状态目录。DeepSeek API Key 只由桌面进程使用，不会写入固件或 USB 帧。
+macOS 通知读取是实验功能。macOS 没有独立的「通知访问」权限，读取其他应用的通知必须使用辅助功能遍历通知中心；因此先在系统设置勾选 iScreen，授权后应用会自动重启以加载新权限。辅助功能只能看到当时显示在屏幕上的横幅/提醒，锁屏、息屏、横幅已消失或通知样式不暴露辅助功能节点时都读不到。设置里的最近通知记录会把实际读到的横幅保存在本机 UserDefaults（最多 60 条，重启后仍在），但锁屏、息屏或应用未运行期间的通知无法补录。配置 DeepSeek 密钥后，圆屏连接且会话解锁时，可访问的新横幅预览会交给 DeepSeek 筛选。未配置密钥时只读取来源和预览，不转发。读取器会同时检查通知卡片的子节点、父节点、`AXStackingIdentifier`、`AXAttributedDescription` 和图标说明，尽量还原 Sequoia 上的来源与内容。能解析到应用时，圆屏卡片和设置里的来源/记录列表优先使用该应用图标的点阵与主色；无法解析时回退到程序生成的图标。
+
+配对状态由桥接程序保存到当前用户的本地状态目录。DeepSeek API Key 只由桌面进程使用，不会写入固件或 USB 帧。macOS 端每次启动最多读取一次钥匙串；重新构建会改变 ad-hoc 签名，系统会把它当作新应用再询问一次，选择「始终允许」后该版本不再重复询问。
+
+### macOS 麦克风直通
+
+构建会把实验性的 `iScreenVirtualMic.driver` 和安装脚本放进应用包的 `Contents/Resources/mic/`。构建和普通启动都不会写入系统 HAL 目录或重启 Core Audio。
+
+应用首次激活时会比较随包驱动与已安装副本；需要安装或更新时直接请求一次系统管理员授权，随后脚本校验驱动签名、保留旧副本、复制到 HAL 目录并重启 Core Audio，再等待系统列出「iScreen 麦克风」。也可在「工作模式」点击「自动启用驱动」重试。应用会显示未安装、已安装未加载或已就绪状态；不会静默安装。
+
+也可以继续在项目根目录手动执行；`--check` 只比较版本和已安装副本，不需要管理员权限。
+
+```sh
+bash source/host/desktop/macos/VirtualMicDriver/install-driver.sh --check
+sudo bash source/host/desktop/macos/VirtualMicDriver/install-driver.sh
+```
+
+设置里的内存行现在显示桌面端与 worker 的实际常驻内存及应用图标缓存数量；「释放内存」会同时回收桌面端缓存并向后台发送清理命令，关闭设置窗口时也会释放界面资源。
+
+已在 Apple Silicon Mac mini（macOS 15.3.1）验证实体圆屏经 USB 和第一方驱动录入 FFmpeg（AVFoundation）：显式选择「iScreen 麦克风」，得到约 4.51 秒非静音采样。此结果不代表 QuickTime、通话应用或其他 macOS 版本已通过验证。
+
+Core Audio 能识别第一方驱动时，会直通到「iScreen 麦克风」。启动服务并选择自动切换或固定电脑麦克风后，在通话或录音软件内显式选择界面显示的输入。圆屏需通过 IS2 声明直通能力。音频只在本机路由，不会因直通发送到 DeepSeek；不会切换默认输入或扬声器。选择小智唤醒、锁屏、息屏、USB 断开或端点丢失会停止直通。
 
 ## USB 端口
 
-worker 会发现 VID `0x1A86`、PID `0x55D2` 的 CH342 接口，并过滤描述中包含 `SERIAL-B` 的日志接口。运行通信使用当次发现到的通信接口和 921600 波特率。
+worker 会发现 VID `0x1A86`、PID `0x55D2` 的 CH342 接口。Windows 过滤 `SERIAL-B` 日志接口，macOS 用 IOKit 识别 CDC-ACM 数据接口 1，只选择 UART A 的 callout 端口。运行通信使用当次发现到的端口和 921600 波特率。
 
 不要把旧日志里的 COM 编号写入脚本。每次刷写或重新插拔后先重新枚举。刷写、桌面 worker 和串口监视器不能同时占用同一个接口。
 
