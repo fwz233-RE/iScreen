@@ -1,0 +1,13 @@
+{
+  "font_family": "Noto Sans SC",
+  "font_source": "https://github.com/notofonts/noto-cjk",
+  "font_license": "SIL Open Font License 1.1 (verified in the local font name table)",
+  "grid": 116,
+  "safe_radius": 56,
+  "cards": [
+    {"app": "Codex", "message": "您的所有任务已完成", "lines": ["您的所有", "任务已完成"], "cell": 20, "ink": 18, "line_step": 25},
+    {"app": "Codex", "message": "您的5小时额度已用尽，还有3个任务待完成", "lines": ["您的5小时", "额度已用尽", "还有3个", "任务待完成"], "cell": 17, "ink": 16, "line_step": 19},
+    {"app": "Claude Code", "message": "有一个任务已完成", "lines": ["有一个任务", "已完成"], "cell": 20, "ink": 18, "line_step": 25},
+    {"app": "WeChat", "message": "有3个联系人的新消息", "lines": ["有3个联系人", "的新消息"], "cell": 17, "ink": 16, "line_step": 25}
+  ]
+}

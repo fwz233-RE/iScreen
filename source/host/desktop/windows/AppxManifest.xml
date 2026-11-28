@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  IgnorableNamespaces="uap uap3 rescap desktop6">
+
+  <Identity
+    Name="TuyaOpen.iScreenDesktop"
+    Publisher="CN=iScreen Local Dev"
+    Version="0.3.0.0" />
+
+  <Properties>
+    <DisplayName>iScreen</DisplayName>
+    <PublisherDisplayName>iScreen</PublisherDisplayName>
+    <Logo>iScreen-hd.png</Logo>
+    <uap:VisualElements
+      DisplayName="iScreen"
+      Description="iScreen 低内存 Material You 桌面副屏宿主"
+      BackgroundColor="transparent"
+      Square150x150Logo="iScreen-hd.png"
+      Square44x44Logo="iScreen-hd.png" />
+    <desktop6:Properties>
+      <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+      <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    </desktop6:Properties>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22631.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="zh-cn" />
+  </Resources>
+
+  <Applications>
+    <Application Id="iScreenApp" Executable="iScreen.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="iScreen"
+        Description="iScreen 副屏通知与语音宿主"
+        BackgroundColor="transparent"
+        Square150x150Logo="iScreen-hd.png"
+        Square44x44Logo="iScreen-hd.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <uap3:Capability Name="userNotificationListener" />
+  </Capabilities>
+</Package>

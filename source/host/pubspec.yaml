@@ -1,0 +1,7 @@
+name: iscreen_bao_bridge
+publish_to: none
+environment:
+  sdk: ^3.13.4
+dependencies:
+  bao_link:
+    path: .deps/bao_link

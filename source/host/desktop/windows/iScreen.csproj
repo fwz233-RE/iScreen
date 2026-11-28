@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>iScreen.ico</ApplicationIcon>
+    <AssemblyName>iScreen</AssemblyName>
+    <RootNamespace>IScreenDesktop</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="iScreen.cs" />
+    <Compile Include="VirtualMicDriver.cs" />
+    <EmbeddedResource Include="..\..\..\shared\ui\index.html" LogicalName="ui.index.html" />
+    <EmbeddedResource Include="..\..\..\shared\ui\styles.css" LogicalName="ui.styles.css" />
+    <EmbeddedResource Include="..\..\..\shared\ui\app.js" LogicalName="ui.app.js" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_filter.cat" LogicalName="drv.usbip2_filter.cat" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_filter.inf" LogicalName="drv.usbip2_filter.inf" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_filter.sys" LogicalName="drv.usbip2_filter.sys" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_ude.cat" LogicalName="drv.usbip2_ude.cat" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_ude.inf" LogicalName="drv.usbip2_ude.inf" />
+    <EmbeddedResource Include="drivers\usbip\usbip2_ude.sys" LogicalName="drv.usbip2_ude.sys" />
+    <EmbeddedResource Include="drivers\usbip\LICENSE-usbip-win2.txt" LogicalName="drv.LICENSE-usbip-win2.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" />
+  </ItemGroup>
+</Project>

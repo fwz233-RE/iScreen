@@ -1,0 +1,6 @@
+.deps/
+.dart_tool/
+.baocode-stage-*/
+__pycache__/
+*.pem
+desktop/windows/.build/

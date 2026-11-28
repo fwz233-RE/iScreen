@@ -1,0 +1,36 @@
+Notification caption dot assets
+
+Source: local C:/Windows/Fonts/NotoSansSC-VF.ttf, family Noto Sans SC.
+Upstream: https://github.com/notofonts/noto-cjk
+License: SIL Open Font License, Version 1.1, verified from the font name table.
+Font SHA-256: 763146584cf0710223441356b4395e279021b0806c196614377a7a0174ae074a
+No font file is redistributed and no network font was downloaded.
+
+Regenerate on Windows with standard-library Python and built-in PowerShell/GDI+:
+  python -I generate_captions.py --font C:/Windows/Fonts/NotoSansSC-VF.ttf
+Run from this directory, or supply an absolute path to generate_captions.py.
+Input: caption_design.json. Output: photo_captions.h, caption_glyph_proof.svg.
+No runtime fonts or rasterizer are required by the firmware.
+
+The source JSON preserves exact text, app order and hand-composed line breaks.
+The comma in caption 1 is represented by a line break. App names are metadata;
+only the requested Chinese message is rasterized. Glyph cmap entries, nonempty
+rasters, 4-bit coverage, unique coordinates and uint16 counts are checked.
+
+Short cards use two lines, the quota card four. Glyph ink fits 18 logical dots
+(short cards) or 16 (longer lines), with 20/17 logical-dot cells. The underlying
+font is sampled at 80px and downsampled with 4x4 area sampling. Coverage 1 is
+omitted to suppress isolated weak edge specks; stored coverage is 2..15, within
+the contract's 1..15 range. Digits are retained literally.
+
+Bounds use the specified pixel center (3+4*x, 3+4*y) and screen center (233,233).
+Every dot center stays within logical radius 56 around (57.5,57.5). Rotation
+preserves this radius, so this check covers every angle, not just a sample.
+Actual minimum screen-edge clearance is 15.57px including a 2px dot radius.
+A renderer adding displacement/glow must account for that additional extent.
+The static glyph proof was inspected for legibility, including 额 and 联.
+微 is not in any requested message and is therefore not emitted.
+
+No existing art, renderer, firmware source, project metadata, board or serial
+interface was modified. Firmware build and physical display checks are owned
+by the calling task.

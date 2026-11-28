@@ -1,0 +1,30 @@
+# OS / editor
+.DS_Store
+*.swp
+*~
+.vscode/
+**/.vscode/
+
+# IDE metadata, agent skill mirrors & sharing artifacts
+**/.tuyaopen/
+**/.share/
+**/.miniapp.bak.*/
+/.agents/
+/.claude/
+
+# Build outputs, caches & local binaries
+/.build/
+/build/
+source/host/desktop/macos/build/
+photo-icons/firmware/*.bin
+**/__pycache__/
+*.py[cod]
+*.log
+*.exe
+
+# Environment, certificates & secrets
+.env*
+*.pfx
+*.p12
+*.key
+*.cer

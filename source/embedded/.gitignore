@@ -1,0 +1,10 @@
+.build/
+build/
+dist/
+*.log
+*.o
+*.a
+*.elf
+*.bin
+*.map
+*.hex

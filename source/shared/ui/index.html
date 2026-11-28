@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://iscreen.app.local; style-src 'self' 'unsafe-inline' https://iscreen.app.local; script-src 'self' 'unsafe-inline' https://iscreen.app.local; img-src 'self' data: https://iscreen.app.local; connect-src 'none';" />
+  <title>iScreen</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- ======================== MAIN APPLICATION WINDOW ======================== -->
+  <div id="app-main" class="shell hidden">
+    <!-- Minimalist Native Titlebar -->
+    <header class="titlebar" id="titlebar-drag">
+      <div class="titlebar-brand">
+        <span class="brand-name">iScreen</span>
+      </div>
+
+      <div class="window-controls" data-no-drag="true">
+        <button class="win-btn" id="btn-win-min" title="最小化" aria-label="最小化">
+          <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="5.5" width="8" height="1.2" rx="0.6" fill="currentColor"/></svg>
+        </button>
+        <button class="win-btn" id="btn-win-max" title="最大化 / 还原" aria-label="最大化">
+          <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
+        </button>
+        <button class="win-btn close" id="btn-win-close" title="收起至系统托盘" aria-label="收起至托盘">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.8 2.8L9.2 9.2M9.2 2.8L2.8 9.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <nav class="nav-rail" aria-label="主导航">
+        <button class="rail-item active" data-tab="device" type="button">
+          <span class="rail-pill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="2"/>
+              <rect x="13.5" y="3.5" width="7" height="7" rx="2"/>
+              <rect x="3.5" y="13.5" width="7" height="7" rx="2"/>
+              <rect x="13.5" y="13.5" width="7" height="7" rx="2"/>
+            </svg>
+          </span>
+          <span class="rail-label">工作模式</span>
+        </button>
+
+        <button class="rail-item" data-tab="rules" type="button">
+          <span class="rail-pill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+          </span>
+          <span class="rail-label">通知规则</span>
+        </button>
+
+        <button class="rail-item" data-tab="cloud" type="button">
+          <span class="rail-pill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+            </svg>
+          </span>
+          <span class="rail-label">云端配对</span>
+        </button>
+
+        <button class="rail-item" data-tab="theme" type="button">
+          <span class="rail-pill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="13.5" cy="6.5" r=".8" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".8" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".8" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".8" fill="currentColor"/>
+              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.43-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h1.99c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2Z"/>
+            </svg>
+          </span>
+          <span class="rail-label">外观系统</span>
+        </button>
+      </nav>
+
+      <main class="stage">
+        <!-- ==================== TAB 0: 工作模式 ==================== -->
+        <section class="page active" id="page-device">
+          <!-- 1. Top Unified Device Header Card -->
+          <div class="card device-bar-card">
+            <div class="device-bar-left">
+              <div class="amoled-bezel">
+                <canvas id="round-preview" width="128" height="128"></canvas>
+                <div class="amoled-gloss"></div>
+              </div>
+              <div class="device-meta">
+                <div class="device-title-row">
+                  <h2 class="device-title">T5AI 桌面圆屏</h2>
+                  <span id="hdr-conn-pill" class="conn-pill offline">检测中</span>
+                </div>
+                <p class="device-sub" id="device-subline">正在检查 USB 串口连接状态…</p>
+              </div>
+            </div>
+
+            <div class="device-bar-actions">
+              <button class="icon-btn" id="btn-refresh-usb" type="button" title="重新扫描 USB 设备" aria-label="刷新设备">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+              </button>
+              <button class="btn btn-filled btn-primary-ctl" id="btn-service-toggle" type="button">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <span>启动服务</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. Unified 3-Segment Mode Selector Card -->
+          <div class="card">
+            <div class="card-head-inline">
+              <span class="section-title">麦克风与唤醒策略</span>
+              <span class="live-mode-tag" id="live-mode-tag">当前生效：电脑麦克风</span>
+            </div>
+
+            <div class="seg3-track" role="tablist" aria-label="麦克风与唤醒模式">
+              <div class="seg3-glider" id="mode-glider"></div>
+
+              <button class="seg3-tab active" id="seg-mode-auto" data-seg="auto" role="tab" type="button">
+                <div class="seg3-title">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  <span>跟随屏幕自动切换</span>
+                </div>
+                <span class="seg3-sub">亮屏电脑麦+通知 · 息屏喊小智</span>
+              </button>
+
+              <button class="seg3-tab" id="seg-mode-sysmic" data-seg="sys_mic" role="tab" type="button">
+                <div class="seg3-title">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  <span>固定电脑麦克风</span>
+                </div>
+                <span class="seg3-sub">常驻电脑麦克风 · 正常推送通知</span>
+              </button>
+
+              <button class="seg3-tab" id="seg-mode-wake" data-seg="wake_word" role="tab" type="button">
+                <div class="seg3-title">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+                  <span>固定「小智同学」</span>
+                </div>
+                <span class="seg3-sub">常驻语音唤醒 · 自动静默通知</span>
+              </button>
+            </div>
+
+            <div class="mode-status-line" id="mode-status-line">
+              <span class="mode-status-dot" id="mode-status-dot"></span>
+              <span class="mode-status-text" id="mode-status-text">主屏点亮中，已自动关闭唤醒词并将圆屏麦克风直通系统</span>
+              <button class="btn btn-tonal btn-sm hidden" id="btn-provision-mic" type="button">自动启用驱动</button>
+            </div>
+          </div>
+
+          <!-- 3. Notification Permission Card -->
+          <div class="card list-card">
+            <!-- Adaptive Notification Permission Row -->
+            <div class="list-setting-row" id="perm-row">
+              <div class="setting-info">
+                <div class="setting-title-inline">
+                  <span class="setting-title">系统通知监听</span>
+                  <span class="status-chip" id="perm-chip">检查中</span>
+                </div>
+                <div class="setting-desc" id="perm-detail-text">正在检查通知访问状态…</div>
+              </div>
+              <div class="perm-actions">
+                <button class="btn btn-tonal btn-sm hidden" id="btn-req-perm" type="button">开启权限</button>
+                <button class="btn btn-text btn-sm" id="btn-jump-rules" type="button">通知规则 →</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 1: 通知规则 (双栏 Bento 布局) ==================== -->
+        <section class="page" id="page-rules">
+          <div class="rules-bento-left" id="rules-bento-left">
+            <div class="card sources-card" id="sources-card">
+              <div class="sources-strip-head" id="sources-strip-head">
+                <div class="sources-strip-left">
+                  <h3 class="section-title sources-title" id="sources-title">通知来源</h3>
+                  <div class="sources-avatar-stack" id="sources-avatar-stack"></div>
+                  <span class="subtle-meta sources-summary" id="apps-count-hint">收到通知时自动提取</span>
+                </div>
+                <div class="sources-strip-actions">
+                  <button class="btn btn-tonal btn-xs hidden" id="btn-scan-now" type="button">刷新</button>
+                  <button class="btn btn-tonal btn-xs" id="btn-toggle-sources" type="button" aria-expanded="false">展开 ▾</button>
+                </div>
+              </div>
+              <div class="apps-drawer-body hidden" id="apps-drawer-body">
+                <div class="apps-drawer-hint">点击应用胶囊可单独屏蔽或恢复圆屏提醒；点击右上角「收起」返回规则列表</div>
+                <div class="apps-grid" id="discovered-apps-grid"></div>
+              </div>
+            </div>
+
+            <div class="card rules-card" id="rules-card">
+              <div class="card-head-inline">
+                <div class="title-with-hint">
+                  <h3 class="section-title">自然语言筛选规则</h3>
+                  <span class="subtle-meta">命中即变形上屏，旧通知自动去重</span>
+                </div>
+                <span class="live-mode-tag" id="rule-ver-badge">v1</span>
+              </div>
+
+              <div class="rules-list" id="rules-list"></div>
+
+              <div class="add-rule-bar">
+                <input type="text" class="m3-input input-compact" id="input-new-rule" placeholder="输入一句话规则，例如：收到重要私聊或构建完成时提醒我…" maxlength="160" />
+                <button class="btn btn-filled btn-compact" id="btn-add-rule" type="button">添加</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card activity-stream-card">
+            <div class="card-head-inline">
+              <h3 class="section-title">最近通知动态</h3>
+              <span class="subtle-pill">当前 <span id="live-notif-count">0</span> 条</span>
+            </div>
+            <div class="modern-list" id="list-recent-activity"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: 云端配对 ==================== -->
+        <section class="page" id="page-cloud">
+          <div class="card">
+            <div class="card-head-inline">
+              <div>
+                <h3 class="section-title">云端密钥与语音配对</h3>
+                <p class="card-subtitle">凭据使用系统 DPAPI 本机加密保存，驱动通知语义筛选与唤醒对话</p>
+              </div>
+              <span class="status-chip" id="paired-badge">待检测</span>
+            </div>
+
+            <div class="form-group">
+              <div class="form-label-row">
+                <label class="form-label" for="input-api-key">DeepSeek API Key</label>
+                <span class="saved-key-pill hidden" id="saved-key-pill">✓ 已加密保存</span>
+              </div>
+              <input type="password" class="m3-input" id="input-api-key" autocomplete="off" spellcheck="false" placeholder="sk-..." />
+            </div>
+
+            <div class="form-group">
+              <div class="form-label-row">
+                <label class="form-label" for="input-pairing">BaoCode 一次性配对链接（选填，不影响麦克风与通知）</label>
+              </div>
+              <input type="password" class="m3-input" id="input-pairing" autocomplete="off" spellcheck="false" placeholder="已配对可留空；首次绑定粘贴配对链接" />
+            </div>
+
+            <div class="action-row">
+              <button class="btn btn-filled" id="btn-save-cred" type="button">保存凭据</button>
+              <span class="inline-note" id="cloud-diag-text"></span>
+            </div>
+          </div>
+
+          <div class="card balance-card">
+            <div class="balance-row">
+              <div class="balance-info">
+                <div class="setting-title-inline">
+                  <span class="section-title">DeepSeek 账户余额</span>
+                  <span class="status-chip" id="ds-balance-chip">待查询</span>
+                </div>
+                <div class="balance-value-row">
+                  <span class="balance-amount" id="ds-balance-amount">--</span>
+                  <span class="subtle-meta" id="ds-balance-updated"></span>
+                </div>
+                <div class="setting-desc" id="ds-balance-detail">填写并保存 DeepSeek API Key 后自动查询剩余余额</div>
+              </div>
+              <div class="perm-actions">
+                <button class="btn btn-tonal btn-sm" id="btn-refresh-balance" type="button">刷新余额</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: 外观系统 ==================== -->
+        <section class="page" id="page-theme">
+          <div class="card">
+            <h3 class="section-title">主题与色彩</h3>
+
+            <div class="form-group">
+              <div class="form-label">深浅外观</div>
+              <div class="segmented-row" id="theme-mode-group">
+                <button class="seg-btn active" data-theme-mode="system" type="button">跟随系统</button>
+                <button class="seg-btn" data-theme-mode="light" type="button">浅色</button>
+                <button class="seg-btn" data-theme-mode="dark" type="button">深色</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div class="form-label">强调色调</div>
+              <div class="swatch-bar" id="seed-grid">
+                <button class="swatch-system-pill active" data-seed="system" type="button">
+                  <span class="swatch-dot" id="swatch-system" style="background:#0067C0"></span>
+                  <span>跟随系统</span>
+                </button>
+                <button class="swatch-circle" data-seed="iris" type="button" style="--sw:#7C8CF8" aria-label="色调 1"></button>
+                <button class="swatch-circle" data-seed="terracotta" type="button" style="--sw:#E58E6B" aria-label="色调 2"></button>
+                <button class="swatch-circle" data-seed="jade" type="button" style="--sw:#1BD974" aria-label="色调 3"></button>
+                <button class="swatch-circle" data-seed="ocean" type="button" style="--sw:#0EA5E9" aria-label="色调 4"></button>
+                <button class="swatch-circle" data-seed="amber" type="button" style="--sw:#F59E0B" aria-label="色调 5"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card list-card">
+            <div class="list-setting-row">
+              <div class="setting-info">
+                <div class="setting-title">开机自动启动</div>
+                <div class="setting-desc">登录 Windows 后静默驻留系统托盘并自动连接圆屏</div>
+              </div>
+              <label class="m3-switch">
+                <input type="checkbox" id="sw-autostart" />
+                <span class="m3-slider"></span>
+              </label>
+            </div>
+
+            <div class="hairline"></div>
+
+            <div class="list-setting-row">
+              <div class="setting-info">
+                <div class="setting-title">运行维护</div>
+                <div class="setting-desc" id="memory-info-text">正在读取运行状态…</div>
+              </div>
+              <div class="perm-actions">
+                <button class="btn btn-text btn-sm" id="btn-reg-msix" type="button" title="当系统通知监听受限时重新注册包标识">修复通知包标识</button>
+                <button class="btn btn-tonal btn-sm" id="btn-trim-mem" type="button">释放内存</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ======================== TRAY QUICK FLYOUT ======================== -->
+  <div id="app-flyout" class="flyout-shell hidden">
+    <div class="flyout-top">
+      <div class="flyout-pill">
+        <span class="flyout-dot" id="flyout-dot"></span>
+        <div class="flyout-pill-copy">
+          <div class="flyout-pill-title" id="flyout-title">iScreen</div>
+          <div class="flyout-pill-sub" id="flyout-sub">等待连接圆屏</div>
+        </div>
+      </div>
+      <button class="btn btn-filled flyout-run-btn" id="flyout-btn-toggle" type="button">启动</button>
+    </div>
+
+    <div class="flyout-seg3" role="tablist">
+      <button class="flyout-mode-btn active" data-seg="auto" id="flyout-seg-auto" type="button">自动切换</button>
+      <button class="flyout-mode-btn" data-seg="sys_mic" id="flyout-seg-sysmic" type="button">电脑麦克风</button>
+      <button class="flyout-mode-btn" data-seg="wake_word" id="flyout-seg-wake" type="button">小智唤醒</button>
+    </div>
+
+    <div class="flyout-recent">
+      <div class="flyout-recent-hdr">最近动态</div>
+      <div class="flyout-recent-list" id="flyout-recent-list"></div>
+    </div>
+
+    <div class="flyout-footer">
+      <button class="btn btn-tonal btn-sm flex-1" id="flyout-btn-open" type="button">打开主界面</button>
+      <button class="btn btn-text btn-sm" id="flyout-btn-quit" type="button">退出</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

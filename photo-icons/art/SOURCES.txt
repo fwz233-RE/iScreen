@@ -1,0 +1,83 @@
+iScreen photo icon artwork — retrieved 2026-11-23
+
+Files
+  photo_masks.h  Generated C99/C++ compatible indexed area masks.
+  design.json    Editable SVG paths, literal Clawd glyphs and subcell offsets.
+  generate.py    Offline Python standard-library generator, no dependencies.
+
+Regenerate
+  python -I /absolute/path/to/photo-icons/art/generate.py
+  (Uses Python 3 standard library only, no external dependencies.)
+  It writes only photo_masks.h beside the generator and checks nibble encoding,
+  dimensions, and safe-circle containment. Uses 16x16 samples per grid cell;
+  curves use 24 line segments per cubic/arc. It does not generate a preview.
+
+Codex
+  Official product context: https://openai.com/codex/
+  Official announcement: https://openai.com/index/introducing-the-codex-app/
+  Geometry source (community maintained, NOT claimed as first-party artwork):
+  https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/codex.svg
+  Human-viewable corroborating catalogue: https://asvg.app/icons/codex
+  This is the scalloped Codex product badge with terminal chevron and underscore
+  negative spaces, not the ChatGPT interlocking knot. Geometry retained, resampled
+  at 46 cells wide. Pale periwinkle #BDC8FF is a chosen approximation of the
+  blue/lavender icon treatment for legibility on black, not an exact brand colour.
+
+Claude Code / Clawd
+  Public terminal-art reference on Anthropic's repository (community-filed issue,
+  not an official vector specification):
+  https://github.com/anthropics/claude-code/issues/24926
+  Naming reference (also a community-filed issue):
+  https://github.com/anthropics/claude-code/issues/8536
+  Product context: https://claude.com/product/claude-code
+  The terminal reference reads:
+    ▐▛███▜▌
+    ▜█████▛▘
+    ▘▘ ▝▝
+  Revised from the initial hand-drawn pixels: generate.py now expands each literal
+  Unicode block glyph into its defined 2x2 filled subcells. The top row's missing
+  lower inner quarters form the two eyes. Shoulders are square, with no invented
+  tapered rows. The four foot quarter-blocks occupy one of five occupied subcell
+  rows (20% of height), replacing the previous long legs (40%).
+  Source issue text does not preserve dependable horizontal indentation. Alignment
+  is therefore explicit and editable: row starts at subcell offsets [1, 0, 3].
+  This centers both body rows and the foot row at x=8.5 in source coordinates.
+  A terminal-cell width:height ratio of 1:2 produces a 15x5 occupied-subcell
+  footprint, scaled to the same 44x32 grid-cell bounds as before. Vertical scale
+  is adjusted by about 9% relative to exact 1:2 cell proportions to retain the
+  existing placement. These alignment/aspect choices are approximations; no
+  verified screenshot dimensions or official vector specification were found.
+  Literal glyph occupancy itself is exact; no font or downloaded code is used.
+  Terracotta #D97757 remains unchanged.
+  Revision validation: Codex and WeChat masks, all palettes, header macros and
+  declarations remained byte-identical. Safe-circle and nibble checks pass.
+
+WeChat
+  Official page: https://www.wechat.com/en/
+  Exact first-party SVG asset linked by that page:
+  https://sgnewres.wechat.com/t/wx_fed/base/wechat/wechat-main-page/wechat-portal/res/_nuxt/logo.CNA5TJpi.svg
+  Retained only the two bubble paths (source paths 2 and 3); omitted wordmark.
+  Both original bubble outlines, separating gap, four eye holes and two tails
+  retained. Original white website lockup recoloured WeChat green #07C160.
+  Width 46 cells, aspect ratio retained. No rounded-square background added.
+
+Encoding and integration
+  Icon order: Codex, Claude Code, WeChat. Each mask is [y][x], 64x64.
+  Palette entry 0 is pure black (0x0000); entry 1 is the icon colour; 2..15 are
+  implicitly zero-initialized. All gaps in masks are explicit zero bytes.
+  High nibble selects the palette entry. Low nibble is area coverage 1..15;
+  byte 0 means empty. Preserve dot colour and scale dot area by coverage/15
+  (radius proportional to sqrt(coverage/15)). Colour words are native numerical
+  RGB565, independent of display transport byte order.
+  All occupied logical-cell corners lie strictly within radius 29 around (32,32),
+  leaving at least 3 logical cells of margin to a radius-32 display circle.
+  Visual recognition on actual hardware/phone photography is not measured here.
+
+Acquisition hygiene
+  Each raw remote download was placed in its own newly created empty directory
+  under the OS temporary directory, outside project sources. Downloaded files
+  were treated as data and never executed. Only path strings were extracted with
+  Python -I into design.json; generation uses that local data with no network.
+  SHA256 hashes of the original geometry assets are recorded in design.json.
+  Brand marks remain the property of their respective owners; these references
+  and attribution do not imply a trademark licence or endorsement.

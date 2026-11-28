@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "designSystem": "Material Design 3 (Material You)",
+  "shapes": {
+    "extraLarge": 28,
+    "large": 16,
+    "medium": 12,
+    "small": 8,
+    "pill": 999
+  },
+  "stateLayerAlpha": {
+    "hover": 0.08,
+    "focus": 0.10,
+    "press": 0.12,
+    "drag": 0.16
+  },
+  "typography": {
+    "windows": {
+      "sans": "Segoe UI Variable Display",
+      "fallback": "Microsoft YaHei UI",
+      "mono": "Consolas"
+    },
+    "macos": {
+      "sans": "SF Pro Text",
+      "fallback": "PingFang SC",
+      "mono": "SF Mono"
+    },
+    "scale": {
+      "headlineSmall": 22,
+      "titleMedium": 15,
+      "titleSmall": 13,
+      "bodyMedium": 13,
+      "bodySmall": 11.5,
+      "labelLarge": 12.5,
+      "labelSmall": 11
+    }
+  },
+  "seeds": [
+    { "id": "system", "hex": "#6750A4" },
+    { "id": "iris", "hex": "#7C8CF8" },
+    { "id": "terracotta", "hex": "#E58E6B" },
+    { "id": "jade", "hex": "#1BD974" },
+    { "id": "ocean", "hex": "#0EA5E9" },
+    { "id": "amber", "hex": "#F59E0B" }
+  ],
+  "tones": {
+    "light": {
+      "primary": 40,
+      "onPrimary": 100,
+      "primaryContainer": 90,
+      "onPrimaryContainer": 10,
+      "secondary": 40,
+      "onSecondary": 100,
+      "secondaryContainer": 90,
+      "onSecondaryContainer": 10,
+      "tertiary": 40,
+      "tertiaryContainer": 90,
+      "onTertiaryContainer": 10,
+      "surface": 98,
+      "surfaceDim": 87,
+      "surfaceContainerLowest": 100,
+      "surfaceContainerLow": 96,
+      "surfaceContainer": 94,
+      "surfaceContainerHigh": 92,
+      "surfaceContainerHighest": 90,
+      "onSurface": 10,
+      "onSurfaceVariant": 30,
+      "outline": 50,
+      "outlineVariant": 80
+    },
+    "dark": {
+      "primary": 80,
+      "onPrimary": 20,
+      "primaryContainer": 30,
+      "onPrimaryContainer": 90,
+      "secondary": 80,
+      "onSecondary": 20,
+      "secondaryContainer": 30,
+      "onSecondaryContainer": 90,
+      "tertiary": 80,
+      "tertiaryContainer": 30,
+      "onTertiaryContainer": 90,
+      "surface": 6,
+      "surfaceDim": 6,
+      "surfaceContainerLowest": 4,
+      "surfaceContainerLow": 10,
+      "surfaceContainer": 12,
+      "surfaceContainerHigh": 17,
+      "surfaceContainerHighest": 22,
+      "onSurface": 90,
+      "onSurfaceVariant": 80,
+      "outline": 60,
+      "outlineVariant": 30
+    }
+  },
+  "navigationRail": [
+    { "id": "device", "label": "设备与模式" },
+    { "id": "rules", "label": "通知与规则" },
+    { "id": "cloud", "label": "云端与语音" },
+    { "id": "theme", "label": "外观与系统" }
+  ]
+}

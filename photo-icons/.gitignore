@@ -1,0 +1,6 @@
+# SDK intermediates and debug images. The QIO for photographs lives in firmware/.
+/source/embedded/.build/
+/source/embedded/.cache/
+/source/embedded/build/
+/source/embedded/dist/
+__pycache__/
