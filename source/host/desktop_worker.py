@@ -15,11 +15,12 @@ import time
 
 from serial.tools import list_ports
 
-from device_usb import CAP_SYS_MIC, UsbCommandHub, serve_usb
+from device_usb import CAP_CARDS, CAP_SYS_MIC, UsbCommandHub, serve_usb
 from macos_mic import MacLoopbackSink, MacMicController
 from icon_morph import compile_custom_card, decode_nibble_mask_b64, make_procedural_app_mask
 from notification_scanner import (
     NotificationItem,
+    CoalescedCandidate,
     NotificationTracker,
     default_seen_store_path,
     windows_session_unlocked,
@@ -35,10 +36,12 @@ PAIRING_STATE = STATE_ROOT / 'iscreen' / 'baocode-pairing.json'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 _STDOUT_LOCK = threading.Lock()
+# A snapshot may include dozens of base64 icon masks and exceed 64 KiB.
+MAX_STDIN_COMMAND_BYTES = 1_048_576
 
 
 class SetupError(Exception):
-    pass
+    safe_for_ui = True
 
 
 def emit(state, message, **extra):
@@ -107,9 +110,17 @@ def launch_bridge(pairing_code, folder):
     bridge = os.environ.get('ISCREEN_BRIDGE_DIR') or ROOT
     dart = os.environ.get('ISCREEN_DART') or (portable if portable.is_file() else 'dart')
     package_config = runtime / 'host-check-20261119/.dart_tool/package_config.json'
-    if bridge == ROOT and not (ROOT / '.dart_tool/package_config.json').is_file() and package_config.is_file():
+    bundled = ROOT.parent / 'bridge/bin/iscreen_bao_bridge'
+    executable = os.environ.get('ISCREEN_BRIDGE_EXECUTABLE')
+    if executable or (sys.platform == 'darwin' and bundled.is_file()):
+        binary = Path(executable) if executable else bundled
+        command = [str(binary)]
+        bridge = binary.parent
+    elif bridge == ROOT and not (ROOT / '.dart_tool/package_config.json').is_file() and package_config.is_file():
         command = [str(dart), f'--packages={package_config}', str(ROOT / 'bin/iscreen_bao_bridge.dart')]
     else:
+        if sys.platform == 'darwin':
+            raise SetupError('应用缺少内置 BaoCode 桥接程序，请重新构建完整应用（不需要另装 Dart）。')
         command = [str(dart), 'run', 'bin/iscreen_bao_bridge.dart']
     command += ['--voice-pipe', '--state-file', str(PAIRING_STATE)]
     pairing_file = folder / f'pairing-{int(time.monotonic() * 1000)}.txt'
@@ -126,7 +137,9 @@ def launch_bridge(pairing_code, folder):
                                  encoding='utf-8', creationflags=NO_WINDOW)
     except OSError as error:
         pairing_file.unlink(missing_ok=True)
-        raise SetupError('无法启动 BaoCode 桥接程序。请检查 Dart 运行环境。') from error
+        message = ('无法启动内置 BaoCode 桥接程序，请重新构建完整应用并检查系统安全提示。'
+                   if sys.platform == 'darwin' else '无法启动 BaoCode 桥接程序。请检查 Dart 运行环境。')
+        raise SetupError(message) from error
     return child, pairing_file
 
 
@@ -157,7 +170,7 @@ class HostRuntime:
         self._mac_mic_caps_known = False
         self._mac_mic_effective = 'wake_word'
         default_manual = 'wake_word' if self._native_notifications else 'sys_mic'
-        self.auto_mode_by_screen = bool(request.get('auto_mode_by_screen', not self._native_notifications))
+        self.auto_mode_by_screen = bool(request.get('auto_mode_by_screen', True))
         raw_manual = str(request.get('manual_mode', default_manual)).strip()
         self.manual_mode = raw_manual if raw_manual in ('sys_mic', 'wake_word') else default_manual
         self._applied_mode = None
@@ -180,6 +193,10 @@ class HostRuntime:
         self._notifications_paused = bool(request.get('notifications_paused', self._native_notifications))
         self._notification_lock = threading.Lock()
         self._notification_epoch = 0
+        # A blocked snapshot must not be committed to the persistent dedup store.
+        # Otherwise a notification observed before USB/key readiness becomes "seen"
+        # forever and can never be evaluated after the gate opens.
+        self._notification_forwarding_started = False
         self._sync_notification_gate()
         self._reconcile_work_mode(force=True, notify_ui=False)
 
@@ -206,7 +223,7 @@ class HostRuntime:
         if not self.tracker.host_interactive or self._notifications_paused:
             return False
         if self._native_notifications:
-            return self._usb_ready and self.voice.has_key()
+            return self._usb_ready and self.rules.has_key
         return self._compute_effective_mode() == 'sys_mic'
 
     def _sync_notification_gate(self):
@@ -319,9 +336,30 @@ class HostRuntime:
         cmd = msg.get('cmd')
         if cmd == 'stop':
             return False
+        if cmd == 'notification_test':
+            with self._notification_lock:
+                if not self._can_forward_notifications():
+                    emit('rule-skip', '测试未发送：请确认圆屏、DeepSeek 密钥、屏幕解锁和通知权限。')
+                    return True
+                caps = self.hub.board_capabilities()['caps']
+                if not caps & CAP_CARDS:
+                    emit('rule-skip', '测试未发送：圆屏尚未确认通知卡片能力。')
+                    return True
+                candidate = CoalescedCandidate(
+                    brand='iscreen-test', app_id='dev.iscreen.notification-test', app_name='iScreen 测试',
+                    title='测试构建已完成', subtitle='', body='合成测试：本地构建任务已成功完成。',
+                    count=1, session_count=1, preview_hidden=False, accent_rgb565=0xFD68,
+                    timestamp=time.time(), source_ids=('synthetic-test',))
+                with self._eval_lock:
+                    self._eval_queue.append((self._notification_epoch, candidate))
+                    start_drain = not self._evaluating
+                    self._evaluating = True
+                if start_drain:
+                    threading.Thread(target=self._drain_evaluations, daemon=True).start()
+            return True
         if cmd == 'update_config':
             api_key = msg.get('api_key')
-            if isinstance(api_key, str) and api_key.strip():
+            if isinstance(api_key, str):
                 with self._notification_lock:
                     self.rules.configure(api_key=api_key)
                     self.voice.set_key(api_key)
@@ -368,6 +406,21 @@ class HostRuntime:
                     )
                     self._sync_notification_gate()
                 self._reconcile_work_mode(force=False, notify_ui=True)
+        elif cmd == 'notification_status':
+            request_id = msg.get('request_id', '')
+            if (not isinstance(request_id, str) or len(request_id) > 64
+                    or any(not (char.isascii() and (char.isalnum() or char in '-_.')) for char in request_id)):
+                request_id = ''
+            with self._notification_lock:
+                with self._eval_lock:
+                    queue_length = len(self._eval_queue)
+                    evaluating = self._evaluating
+                capabilities = self.hub.board_capabilities()
+                emit('notification-status', '通知转发状态', request_id=request_id,
+                     usb_ready=self._usb_ready, has_key=self.rules.has_key,
+                     paused=self._notifications_paused, forwarding=self._can_forward_notifications(),
+                     caps=capabilities['caps'], proto=capabilities['proto'],
+                     queue_length=queue_length, evaluating=evaluating)
         elif cmd == 'trim_memory':
             trim_process_memory()
             emit('memory-trimmed', '后台已执行内存清理')
@@ -389,9 +442,17 @@ class HostRuntime:
                         timestamp=entry.get('timestamp'),
                     ))
             with self._notification_lock:
-                prime = msg.get('prime') if self._can_forward_notifications() else True
-                self.tracker.ingest_snapshot(parsed, prime=prime)
-            self._eval_event.set()
+                forwarding = self._can_forward_notifications()
+                requested_prime = bool(msg.get('prime', False))
+                # Do not consume notifications while the gate is closed. The native app
+                # may scan before USB readiness or the Keychain key arrives; committing
+                # that snapshot here would make the later real notification look like a
+                # duplicate. Once forwarding is possible, establish the explicit baseline
+                # requested by the app and then accept subsequent deltas normally.
+                if forwarding:
+                    self.tracker.ingest_snapshot(parsed, prime=requested_prime)
+                    self._notification_forwarding_started = True
+                self._eval_event.set()
         return True
 
     def background_loop(self):
@@ -436,67 +497,85 @@ class HostRuntime:
                 trim_process_memory()
 
     def _drain_evaluations(self):
-        while not self.stop.is_set():
+        try:
+            while not self.stop.is_set():
+                with self._eval_lock:
+                    if not self._eval_queue:
+                        return
+                    epoch, cand = self._eval_queue.popleft()
+                try:
+                    self._evaluate_notification_candidate(epoch, cand)
+                except Exception:
+                    # Never expose exception text: provider errors may contain request data.
+                    with self._notification_lock:
+                        if epoch == self._notification_epoch and self._can_forward_notifications():
+                            reason = '通知处理异常，已跳过当次提醒'
+                            self._record_scan(cand.app_name, cand.title, False, reason, 0)
+                            emit('rule-skip', reason, app=cand.app_name, latency_ms=0)
+        finally:
+            # A producer may enqueue after the empty check but before this cleanup.
             with self._eval_lock:
-                if not self._eval_queue:
-                    self._evaluating = False
-                    return
-                epoch, cand = self._eval_queue.popleft()
-            with self._notification_lock:
-                if epoch != self._notification_epoch or not self._can_forward_notifications():
-                    continue
-            verdict = self.rules.evaluate_candidate(cand)
-            with self._notification_lock:
-                if epoch != self._notification_epoch or not self._can_forward_notifications():
-                    continue
-            if verdict.stale_discarded:
-                self._record_scan(cand.app_name, cand.title, False, verdict.reason, verdict.latency_ms)
-                continue
-            if verdict.skipped_error:
-                self._record_scan(cand.app_name, cand.title, False, verdict.skipped_error, verdict.latency_ms)
-                emit('rule-skip', verdict.skipped_error, app=cand.app_name, latency_ms=verdict.latency_ms)
-                continue
-            if not verdict.notify:
-                self._record_scan(cand.app_name, cand.title, False, verdict.reason, verdict.latency_ms)
-                continue
+                restart = bool(self._eval_queue) and not self.stop.is_set()
+                self._evaluating = restart
+            if restart:
+                threading.Thread(target=self._drain_evaluations, daemon=True).start()
 
-            mask_grid, accent_565 = self._resolve_app_icon(cand.app_id, cand.app_name, verdict.accent_rgb565)
-            custom_morph = None
-            try:
-                custom_morph = compile_custom_card(
-                    mask_grid,
-                    accent_565,
-                    template_kind=verdict.morph_kind,
-                    count=verdict.count,
-                )
-            except Exception:
-                custom_morph = None
+    def _evaluate_notification_candidate(self, epoch, cand):
+        with self._notification_lock:
+            if epoch != self._notification_epoch or not self._can_forward_notifications():
+                return
+        verdict = self.rules.evaluate_candidate(cand)
+        with self._notification_lock:
+            if epoch != self._notification_epoch or not self._can_forward_notifications():
+                return
+        if verdict.stale_discarded:
+            self._record_scan(cand.app_name, cand.title, False, verdict.reason, verdict.latency_ms)
+            return
+        if verdict.skipped_error:
+            self._record_scan(cand.app_name, cand.title, False, verdict.skipped_error, verdict.latency_ms)
+            emit('rule-skip', verdict.skipped_error, app=cand.app_name, latency_ms=verdict.latency_ms)
+            return
+        if not verdict.notify:
+            self._record_scan(cand.app_name, cand.title, False, verdict.reason, verdict.latency_ms)
+            return
 
-            hold_ms = 6400 if verdict.morph_kind == 'quota' else 4400
-            dedup_key = f'{cand.app_id or cand.app_name}:{verdict.morph_kind}:{verdict.count}:{cand.title[:32]}'
-            with self._notification_lock:
-                if (self.stop.is_set() or epoch != self._notification_epoch
-                        or not self._can_forward_notifications() or verdict.rule_version != self.rules.version):
-                    continue
-                eid = self.hub.enqueue_card(
-                    verdict.template_id,
-                    count=verdict.count,
-                    accent_rgb565=accent_565,
-                    hold_ms=hold_ms,
-                    dedup_key=dedup_key,
-                    custom_morph=custom_morph,
-                )
-                self._record_scan(cand.app_name, cand.title, True, verdict.reason, verdict.latency_ms, event_id=eid)
-            emit(
-                'card-pushed',
-                f'已排队等待圆屏确认：{cand.app_name} · {verdict.reason}',
-                event_id=eid,
-                app=cand.app_name,
-                title=cand.title[:64],
-                morph_kind=verdict.morph_kind,
+        mask_grid, accent_565 = self._resolve_app_icon(cand.app_id, cand.app_name, verdict.accent_rgb565)
+        custom_morph = None
+        try:
+            custom_morph = compile_custom_card(
+                mask_grid,
+                accent_565,
+                template_kind=verdict.morph_kind,
                 count=verdict.count,
-                latency_ms=verdict.latency_ms,
             )
+        except Exception:
+            custom_morph = None
+
+        hold_ms = 6400 if verdict.morph_kind == 'quota' else 4400
+        dedup_key = f'{cand.app_id or cand.app_name}:{verdict.morph_kind}:{verdict.count}:{cand.title[:32]}'
+        with self._notification_lock:
+            if (self.stop.is_set() or epoch != self._notification_epoch
+                    or not self._can_forward_notifications() or verdict.rule_version != self.rules.version):
+                return
+            eid = self.hub.enqueue_card(
+                verdict.template_id,
+                count=verdict.count,
+                accent_rgb565=accent_565,
+                hold_ms=hold_ms,
+                dedup_key=dedup_key,
+                custom_morph=custom_morph,
+            )
+            self._record_scan(cand.app_name, cand.title, True, verdict.reason, verdict.latency_ms, event_id=eid)
+        emit(
+            'card-pushed',
+            f'已排队等待圆屏确认：{cand.app_name} · {verdict.reason}',
+            event_id=eid,
+            app=cand.app_name,
+            title=cand.title[:64],
+            morph_kind=verdict.morph_kind,
+            count=verdict.count,
+            latency_ms=verdict.latency_ms,
+        )
 
     def _record_scan(self, app_name, title, matched, reason, latency_ms, *, event_id=None):
         entry = {
@@ -577,8 +656,8 @@ class HostRuntime:
 def watch_stdin(runtime, stop):
     try:
         while not stop.is_set():
-            raw = sys.stdin.buffer.readline(65536)
-            if not raw:
+            raw = sys.stdin.buffer.readline(MAX_STDIN_COMMAND_BYTES + 1)
+            if not raw or len(raw) > MAX_STDIN_COMMAND_BYTES:
                 break
             if not runtime.handle_stdin_line(raw):
                 break

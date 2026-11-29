@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void *IScreenAudioPlugInFactory(CFAllocatorRef allocator, CFUUIDRef requested_type);
@@ -121,8 +122,14 @@ static void test_properties(void)
         assert(get_u32(device, kAudioDevicePropertyDeviceIsAlive, GLOBAL) == 1);
         assert(get_u32(device, kAudioDevicePropertyTransportType, GLOBAL) == kAudioDeviceTransportTypeVirtual);
         assert(get_u32(device, kAudioDevicePropertyIsHidden, GLOBAL) == 1 - is_input);
-        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, direction) == 0);
+        /* The visible mic must be selectable in Sound settings. The private
+         * producer feed must never be a default input or speaker output. */
+        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, direction) == is_input);
+        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, other) == 0);
+        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, GLOBAL) == 0);
         assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, direction) == 0);
+        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, other) == 0);
+        assert(get_u32(device, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, GLOBAL) == 0);
         assert(get_u32(device, kAudioDevicePropertyRelatedDevices, GLOBAL) == device);
         const AudioObjectID stream = get_u32(device, kAudioDevicePropertyStreams, direction);
         assert(get_u32(device, kAudioDevicePropertyStreams, GLOBAL) == stream);
@@ -295,6 +302,14 @@ static void test_audio(void)
     assert((*driver)->DoIOOperation(driver, mic, mic_stream, 11, WRITE, 1, &cycle, &canary, NULL) == kAudioHardwareUnsupportedOperationError);
     assert((*driver)->DoIOOperation(driver, mic, mic_stream, 11, READ, UINT32_MAX, &cycle, &canary, NULL) == kAudioHardwareBadPropertySizeError);
     assert(canary == 81);
+
+    /* HAL may adjust a nominal operation above 8192 frames; process it without rejecting it. */
+    float *large = calloc(8193, sizeof(*large));
+    assert(large != NULL);
+    assert(transfer(true, 11, at_sample(first + delay), large, 8193) == noErr);
+    atomic_store(&fake_ticks, ticks_for_frame(first + delay + 256));
+    assert(transfer(false, 21, at_sample(first + delay + 256), large, 8193) == noErr);
+    free(large);
 
     assert((*driver)->StopIO(driver, feed, 21) == noErr);
     silent_read(r1.stamp);

@@ -33,7 +33,7 @@
     statusText: '',
     paired: false,
     hasApiKey: false,
-    autoModeByScreen: !isMac,
+    autoModeByScreen: true,
     manualMode: isMac ? 'wake_word' : 'sys_mic',
     effectiveMode: isMac ? 'wake_word' : 'sys_mic',
     micDevice: '',
@@ -56,6 +56,7 @@
     recentRecords: [],
     recentHits: [],
     voiceMetrics: '',
+    cloudMessage: '',
     themeMode: 'system',
     seedId: 'system',
     sysAccentHex: '#0067C0',
@@ -269,18 +270,23 @@
   function bindMainEvents() {
     const dragBar = document.getElementById('titlebar-drag');
     dragBar.addEventListener('pointerdown', (e) => {
-      if (isMac || e.button !== 0) return;
+      if (e.button !== 0) return;
       if (e.target.closest('[data-no-drag="true"]') || e.target.closest('button')) return;
-      sendHost({ cmd: 'window_drag' });
+      if (!isMac) sendHost({ cmd: 'window_drag' });
     });
     dragBar.addEventListener('dblclick', (e) => {
-      if (isMac || e.target.closest('button')) return;
-      sendHost({ cmd: 'window_max' });
+      if (e.target.closest('button')) return;
+      if (!isMac) sendHost({ cmd: 'window_max' });
     });
 
     document.getElementById('btn-win-min').onclick = () => sendHost({ cmd: 'window_min' });
     document.getElementById('btn-win-max').onclick = () => sendHost({ cmd: 'window_max' });
     document.getElementById('btn-win-close').onclick = () => sendHost({ cmd: 'window_close' });
+    if (isMac) {
+      document.getElementById('mac-win-min').onclick = () => sendHost({ cmd: 'window_min' });
+      document.getElementById('mac-win-max').onclick = () => sendHost({ cmd: 'window_max' });
+      document.getElementById('mac-win-close').onclick = () => sendHost({ cmd: 'window_close' });
+    }
 
     document.querySelectorAll('.rail-item').forEach(btn => {
       btn.onclick = () => switchNavTab(btn.dataset.tab);
@@ -521,20 +527,6 @@
         : '开启系统通知访问后，即可自动提取任意软件图标并在圆屏展示点阵提醒';
     const reqPerm = document.getElementById('btn-req-perm');
     reqPerm.classList.toggle('hidden', permAllowed || !appState.supportsNotifications);
-    if (isMac && appState.supportsNotifications) {
-      reqPerm.textContent = '辅助功能授权';
-      document.getElementById('perm-detail-text').textContent = !permAllowed
-        ? '请在 macOS「隐私与安全性 → 辅助功能」勾选 iScreen；授权后应用会自动重启以生效。'
-        : !appState.displayAwake
-          ? '屏幕已休眠，唤醒后会恢复读取通知中心。'
-          : !appState.sessionUnlocked
-            ? '屏幕已锁定，解锁后会恢复读取通知中心。'
-            : appState.notificationReadError
-              ? '当前无法读取通知中心，请确认通知横幅可见。'
-              : !appState.hasApiKey
-                ? '已读取通知用于预览；配置 DeepSeek 密钥后会参与云端筛选。'
-                : '解锁且圆屏已连接时，新通知的预览会发送给 DeepSeek 筛选。';
-    }
 
     // Discovered Apps (Collapsible Single-Line Icon Strip + Full-Height Drawer)
     const disSet = new Set((appState.disabledSources || []).map(s => String(s).toLowerCase()));
@@ -644,7 +636,9 @@
     }
 
     // Rules
-    if (!appState.supportsNotifications) document.getElementById('rule-detail').textContent = '可编辑规则；macOS 暂不会应用到系统通知';
+    document.getElementById('rule-detail').textContent = appState.supportsNotifications
+      ? '命中即变形上屏，旧通知自动去重'
+      : '可编辑规则；当前平台暂不会应用到系统通知';
     document.getElementById('rule-ver-badge').textContent = 'v' + (appState.ruleVersion || 1);
     const rulesHost = document.getElementById('rules-list');
     rulesHost.innerHTML = '';
@@ -765,7 +759,7 @@
     const pairedChip = document.getElementById('paired-badge');
     pairedChip.textContent = appState.paired ? 'BaoCode 已配对' : '未配对语音';
     pairedChip.className = appState.paired ? 'status-chip ok' : 'status-chip';
-    document.getElementById('cloud-diag-text').textContent = appState.voiceMetrics || '';
+    document.getElementById('cloud-diag-text').textContent = appState.cloudMessage || appState.voiceMetrics || '';
 
     // DeepSeek Balance
     const balChip = document.getElementById('ds-balance-chip');

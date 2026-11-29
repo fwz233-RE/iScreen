@@ -143,7 +143,7 @@ class MacMicTests(unittest.TestCase):
         self.assertEqual(self.lease(runtime.hub), 0)
 
     def test_manual_mode_does_not_bypass_lock_or_wake_choice(self):
-        runtime, _ = self.start(manual_mode='sys_mic')
+        runtime, _ = self.start(auto_mode_by_screen=False, manual_mode='sys_mic')
         runtime.on_device_ready('fixture', True)
         runtime.hub.on_caps_reply(2, CAP_SYS_MIC)
         runtime.on_caps_ready(2, CAP_SYS_MIC)

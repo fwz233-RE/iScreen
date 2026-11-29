@@ -41,6 +41,43 @@ class LazyVoicePipeTest(unittest.TestCase):
             pipe.close()
             self.assertFalse(pipe.ensure_warm())
 
+    def test_new_pairing_replaces_live_bridge(self):
+        calls = []
+        allow_launch = threading.Event()
+        started = threading.Event()
+
+        def launch(code):
+            calls.append(code)
+            started.set()
+            child = subprocess.Popen([sys.executable, '-u', '-c',
+                'import sys; print(\'{"type":"voice-ready"}\'); sys.stdin.read()'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.stdin.close)
+            return child, pathlib.Path(tempfile.gettempdir()) / 'pairing-fixture'
+
+        pipe = LazyVoicePipe(launch, has_saved_pairing=True)
+        self.addCleanup(pipe.close)
+        pipe.ensure_warm(timeout_s=2)
+        self.assertEqual(calls, [''])
+        self.assertTrue(pipe.ensure_warm('replacement-pairing', timeout_s=2))
+        self.assertEqual(calls, ['', 'replacement-pairing'])
+
+    def test_bridge_startup_failure_surfaces_safe_reason_not_raw_secret(self):
+        events = []
+        def launch(_):
+            child = subprocess.Popen([sys.executable, '-u', '-c',
+                'print(\'{"type":"error","code":"invalid_setup","message":"sensitive-pairing-fixture"}\')'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.stdin.close)
+            return child, None
+        pipe = LazyVoicePipe(launch, has_saved_pairing=False, on_event=lambda *event: events.append(event))
+        self.addCleanup(pipe.close)
+        self.assertFalse(pipe.ensure_warm('fixture', timeout_s=2))
+        self.assertIn('配对链接无效或已过期', events[0][1])
+        self.assertNotIn('sensitive-pairing-fixture', events[0][1])
+
     def test_pairing_failure_does_not_end_local_usb_session(self):
         events = []
 

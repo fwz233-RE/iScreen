@@ -33,5 +33,36 @@ int main(void)
     for (unsigned i = 3; i < 6; ++i) assert(audio[i] == 0.5f);
     for (unsigned i = 6; i < 8; ++i) assert(audio[i] == 0.0f);
     for (unsigned i = 8; i < 16; ++i) assert(audio[i] == 7.0f);
-    puts("PASS Core Audio PCM conversion: mono, stereo, silence, fractional rate, bounded ring, wraparound");
+    /* A callback for any other device must be silent and must not consume PCM. */
+    struct render_context ctx = {.feed_device = 123, .channels = 1};
+    push_pcm(&ctx.ring, &native, source, sizeof(source));
+    AudioBufferList output = {.mNumberBuffers = 1, .mBuffers = {{1, 8 * sizeof(float), audio}}};
+    for (unsigned i = 0; i < 8; ++i) audio[i] = 7;
+    assert(render(456, NULL, NULL, NULL, &output, NULL, &ctx) == noErr);
+    for (unsigned i = 0; i < 8; ++i) assert(audio[i] == 0);
+    assert(atomic_load(&ctx.ring.consumed) == 0);
+    assert(atomic_load(&ctx.ring.rendered) == 0);
+    assert(render(123, NULL, NULL, NULL, &output, NULL, &ctx) == noErr);
+    for (unsigned i = 0; i < 3; ++i) assert(audio[i] == -1.0f);
+    for (unsigned i = 3; i < 6; ++i) assert(audio[i] == 0.5f);
+    for (unsigned i = 6; i < 8; ++i) assert(audio[i] == 0);
+    assert(atomic_load(&ctx.ring.rendered) == 1);
+
+    /* Reject an unexpected output format and clear all buffers, not just the first. */
+    push_pcm(&ctx.ring, &native, source, sizeof(source));
+    const uint32_t consumed = atomic_load(&ctx.ring.consumed);
+    output.mBuffers[0].mNumberChannels = 2;
+    assert(render(123, NULL, NULL, NULL, &output, NULL, &ctx) == noErr);
+    for (unsigned i = 0; i < 8; ++i) assert(audio[i] == 0);
+    assert(atomic_load(&ctx.ring.consumed) == consumed);
+    struct { UInt32 count; AudioBuffer buffers[2]; } multiple = {
+        2, {{1, 4 * sizeof(float), audio}, {1, 4 * sizeof(float), audio + 4}}
+    };
+    for (unsigned i = 0; i < 8; ++i) audio[i] = 7;
+    assert(render(123, NULL, NULL, NULL, (AudioBufferList *)&multiple, NULL, &ctx) == noErr);
+    for (unsigned i = 0; i < 8; ++i) assert(audio[i] == 0);
+    assert(atomic_load(&ctx.ring.consumed) == consumed);
+    assert(render(123, NULL, NULL, NULL, NULL, NULL, &ctx) == noErr);
+    assert(atomic_load(&ctx.ring.consumed) == consumed);
+    puts("PASS PCM conversion and device-bound output: wrong device/layout stays silent, queued PCM preserved");
 }

@@ -25,9 +25,8 @@ enum {
     input_delay = 4096,       /* 85.33 ms, independent of HAL's IO buffer size. */
     write_lateness = input_delay / 2,
     history_frames = 16384,
-    lead_frames = 8192,
-    max_io_frames = 8192,
-    ring_frames = 32768
+    ring_frames = 32768,
+    future_frames = ring_frames - history_frames - 1
 };
 
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2 &&
@@ -35,7 +34,7 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2 &&
 _Static_assert(sizeof(unsigned long long) == sizeof(UInt64) &&
                sizeof(unsigned int) == sizeof(Float32), "unexpected native audio/atomic size");
 _Static_assert((ring_frames & (ring_frames - 1)) == 0 &&
-               ring_frames > history_frames + lead_frames, "ring slots must cover the timing window");
+               ring_frames > history_frames + future_frames, "ring slots must cover the timing window");
 
 struct client {
     UInt32 id;
@@ -372,6 +371,9 @@ static struct property device_property(AudioObjectID object, struct device *devi
                 return id_list(global || scope == device->scope ? device->stream : kAudioObjectUnknown);
             case kAudioObjectPropertyControlList: return id_list(kAudioObjectUnknown);
             case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+                /* Sound settings lists eligible default devices. Only the
+                 * public microphone may be selected, and only for input. */
+                return u32(input && scope == kAudioObjectPropertyScopeInput);
             case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: return u32(0);
             default: break;
         }
@@ -637,20 +639,25 @@ static bool cycle_frame(const AudioTimeStamp *stamp, UInt64 *frame)
     } else {
         return false;
     }
-    return *frame <= UINT64_MAX - max_io_frames;
+    return true;
 }
 
 static void write_mix(const unsigned char *buffer, UInt32 frames, UInt64 first, UInt64 now, UInt64 session)
 {
-    const UInt64 last = first + frames - 1;
-    /* A late callback must not fill a hole after readers can have observed it. */
-    if ((first <= now && now - first >= write_lateness) || (last > now && last - now > lead_frames)) return;
+    /* Only visit the bounded ring window, even if HAL supplies a larger operation.
+     * Never discard the useful prefix because the block ends beyond that window. */
+    const UInt64 oldest = now >= write_lateness ? now - write_lateness + 1 : 0;
+    const UInt64 newest = now > UINT64_MAX - future_frames ? UINT64_MAX : now + future_frames;
+    if (first > newest) return;
+    const UInt64 begin = first < oldest ? oldest - first : 0;
+    const UInt64 end = newest - first < frames - 1 ? newest - first + 1 : frames;
+    if (begin >= end) return;
     /* HAL supplies the device-wide mix, not one block per output client. Do not
      * wait even if callbacks overlap at a device/engine transition. */
     if (atomic_flag_test_and_set_explicit(&writing, memory_order_acquire)) return;
     const UInt64 start = atomic_load(&feed_start_frame);
     if (atomic_load(&feed_session) == session) {
-        for (UInt32 i = 0; i < frames; ++i) {
+        for (UInt64 i = begin; i < end; ++i) {
             const UInt64 frame = first + i;
             if (frame < start) continue;
             struct slot *s = &audio_ring[frame & (ring_frames - 1)];
@@ -704,7 +711,7 @@ static OSStatus do_io(AudioServerPlugInDriverRef driver, AudioObjectID object, A
     if (!device) return kAudioHardwareBadDeviceError;
     if (stream != device->stream) return kAudioHardwareBadStreamError;
     if (operation != device->operation) return kAudioHardwareUnsupportedOperationError;
-    if (frames > max_io_frames) return kAudioHardwareBadPropertySizeError;
+    if (frames > (UINT32_MAX / sizeof(Float32))) return kAudioHardwareBadPropertySizeError;
     if (frames == 0) return noErr;
     if (main_buffer == NULL || cycle == NULL) return kAudioHardwareIllegalOperationError;
 
@@ -714,7 +721,8 @@ static OSStatus do_io(AudioServerPlugInDriverRef driver, AudioObjectID object, A
     if (session == 0 || (input && atomic_load(&mic.running) == 0)) return noErr;
     if (!atomic_load_explicit(&initialized, memory_order_acquire)) return kAudioHardwareNotReadyError;
     UInt64 first;
-    if (!cycle_frame(input ? &cycle->mInputTime : &cycle->mOutputTime, &first)) return noErr;
+    if (!cycle_frame(input ? &cycle->mInputTime : &cycle->mOutputTime, &first) ||
+        first > UINT64_MAX - (frames - 1)) return noErr;
     const UInt64 now = frame_at_host_time(mach_absolute_time(), false);
     if (input) read_input(main_buffer, frames, first, now, session);
     else write_mix(main_buffer, frames, first, now, session);

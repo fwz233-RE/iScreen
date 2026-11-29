@@ -1,6 +1,12 @@
 import AppKit
 import WebKit
 
+private final class WindowDragStrip: NSView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
 /// Hosts the same bundled page as WebView2, without granting remote pages access to the native bridge.
 final class SharedWebView: NSViewController, WKNavigationDelegate, WKScriptMessageHandler {
     enum Page {
@@ -46,7 +52,25 @@ final class SharedWebView: NSViewController, WKNavigationDelegate, WKScriptMessa
         let browser = WKWebView(frame: NSRect(origin: .zero, size: page.initialSize), configuration: config)
         browser.navigationDelegate = self
         self.browser = browser
-        view = browser
+        if page == .settings {
+            let container = NSView(frame: browser.frame)
+            container.autoresizesSubviews = true
+            browser.frame = container.bounds
+            browser.autoresizingMask = [.width, .height]
+            container.addSubview(browser)
+
+            // WKWebView consumes mouse events before NSWindow's
+            // isMovableByWindowBackground can see them. A transparent overlay
+            // over the custom top strip preserves the original UI while making
+            // that strip reliably draggable on macOS.
+            let dragStrip = WindowDragStrip(frame: NSRect(x: 116, y: container.bounds.height - 44,
+                                                           width: max(0, container.bounds.width - 116), height: 44))
+            dragStrip.autoresizingMask = [.width, .minYMargin]
+            container.addSubview(dragStrip)
+            view = container
+        } else {
+            view = browser
+        }
         browser.loadFileURL(pageURL, allowingReadAccessTo: rootURL)
     }
 

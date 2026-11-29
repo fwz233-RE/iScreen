@@ -1,6 +1,6 @@
-/* Feed signed 16-bit mono IS2 PCM to the iScreen HAL feed.
- * Never open the default output, install a driver, or touch Core Audio preferences. */
-#include <AudioUnit/AudioUnit.h>
+/* Feed signed 16-bit mono IS2 PCM directly to the iScreen HAL feed.
+ * Device-bound IOProcs cannot follow a changed default output to a speaker.
+ * Never install a driver or touch Core Audio preferences here. */
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -19,7 +19,7 @@
 #define ISCREEN_DEVICE_NAME "iScreen 麦克风"
 
 struct route {
-    AudioDeviceID output;
+    AudioDeviceID feed_device;
     UInt32 channels;
     const char *name;
 };
@@ -62,33 +62,38 @@ static void render_pcm(struct pcm_ring *ring, float *out, UInt32 frames, UInt32 
     atomic_store_explicit(&ring->consumed, read_position, memory_order_release);
 }
 
-#ifndef ISCREEN_MIC_TEST
 struct render_context {
     struct pcm_ring ring;
+    AudioDeviceID feed_device;
     UInt32 channels;
 };
 
-static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
-                       const AudioTimeStamp *stamp, UInt32 bus, UInt32 frames, AudioBufferList *data)
+static OSStatus render(AudioObjectID device, const AudioTimeStamp *now,
+                       const AudioBufferList *input, const AudioTimeStamp *input_time,
+                       AudioBufferList *output, const AudioTimeStamp *output_time, void *context)
 {
-    (void)stamp;
-    (void)bus;
+    (void)now;
+    (void)input;
+    (void)input_time;
+    (void)output_time;
     struct render_context *ctx = context;
-    if (data && data->mNumberBuffers == 1 && data->mBuffers[0].mNumberChannels == ctx->channels &&
-        data->mBuffers[0].mData && data->mBuffers[0].mDataByteSize / (ctx->channels * sizeof(float)) >= frames) {
-        render_pcm(&ctx->ring, data->mBuffers[0].mData, frames, ctx->channels);
-        atomic_fetch_add_explicit(&ctx->ring.rendered, 1, memory_order_release);
-        return noErr;
-    }
-    if (data) {
-        for (UInt32 i = 0; i < data->mNumberBuffers; ++i) {
-            if (data->mBuffers[i].mData) memset(data->mBuffers[i].mData, 0, data->mBuffers[i].mDataByteSize);
+    /* Silence first, including any unexpected extra buffers. Never consume microphone
+     * samples if Core Audio invokes this callback for a different device or layout. */
+    if (output) {
+        for (UInt32 i = 0; i < output->mNumberBuffers; ++i) {
+            if (output->mBuffers[i].mData) memset(output->mBuffers[i].mData, 0, output->mBuffers[i].mDataByteSize);
         }
     }
-    *flags |= kAudioUnitRenderAction_OutputIsSilence;
-    return kAudioUnitErr_FormatNotSupported;
+    if (!output || device != ctx->feed_device || output->mNumberBuffers != 1 ||
+        output->mBuffers[0].mNumberChannels != ctx->channels || !output->mBuffers[0].mData ||
+        !ctx->channels || output->mBuffers[0].mDataByteSize % (ctx->channels * sizeof(float))) return noErr;
+    const UInt32 frames = output->mBuffers[0].mDataByteSize / (ctx->channels * sizeof(float));
+    render_pcm(&ctx->ring, output->mBuffers[0].mData, frames, ctx->channels);
+    atomic_fetch_add_explicit(&ctx->ring.rendered, 1, memory_order_release);
+    return noErr;
 }
 
+#ifndef ISCREEN_MIC_TEST
 static OSStatus get_device(AudioObjectID id, AudioObjectPropertySelector selector, UInt32 size, void *value)
 {
     const AudioObjectPropertyAddress addr = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -149,17 +154,27 @@ static bool session_interactive(void)
     return allowed;
 }
 
-static bool on_route(AudioUnit unit, const struct route *route, Float64 rate)
+static bool on_route(const struct route *route, Float64 rate)
 {
-    AudioDeviceID actual = kAudioObjectUnknown;
-    UInt32 size = sizeof(actual);
     Float64 actual_rate = 0;
-    // Only check the currently selected route; don't switch devices mid-stream.
-    const AudioDeviceID selected = iscreen_feed();
-    return selected == route->output &&
-        AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &actual, &size) == noErr &&
-        actual == route->output &&
-        get_device(actual, kAudioDevicePropertyNominalSampleRate, sizeof(actual_rate), &actual_rate) == noErr && actual_rate == rate;
+    const AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams,
+        kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+    AudioStreamID stream = kAudioObjectUnknown;
+    UInt32 size = sizeof(stream);
+    AudioStreamBasicDescription format;
+    /* No fallback: only the same hidden feed and its mono Float32 stream are valid.
+     * Direct device IO does not perform the format conversion that AUHAL did. */
+    return iscreen_feed() == route->feed_device &&
+        get_device(route->feed_device, kAudioDevicePropertyNominalSampleRate, sizeof(actual_rate), &actual_rate) == noErr &&
+        actual_rate == rate &&
+        AudioObjectGetPropertyData(route->feed_device, &streams, 0, NULL, &size, &stream) == noErr &&
+        size == sizeof(stream) &&
+        get_device(stream, kAudioStreamPropertyVirtualFormat, sizeof(format), &format) == noErr &&
+        format.mSampleRate == rate && format.mFormatID == kAudioFormatLinearPCM &&
+        format.mFormatFlags == kAudioFormatFlagsNativeFloatPacked &&
+        format.mChannelsPerFrame == route->channels && format.mBitsPerChannel == 32 &&
+        format.mBytesPerFrame == route->channels * sizeof(float) &&
+        format.mFramesPerPacket == 1 && format.mBytesPerPacket == format.mBytesPerFrame;
 }
 
 static uint64_t millis(void)
@@ -171,32 +186,19 @@ static uint64_t millis(void)
 
 static int stream_route(const struct route *route, bool *reported_ready)
 {
-    const AudioDeviceID device = route->output;
+    const AudioDeviceID device = route->feed_device;
     if (device == kAudioObjectUnknown || !session_interactive()) return 2;
     Float64 rate = 0;
     if (get_device(device, kAudioDevicePropertyNominalSampleRate, sizeof(rate), &rate) != noErr ||
-        !(rate >= 16000 && rate <= 192000) || rate != (UInt32)rate || (route->channels == 1 && rate != 48000)) return 2;
-    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_HALOutput, kAudioUnitManufacturer_Apple, 0, 0};
-    AudioComponent component = AudioComponentFindNext(NULL, &desc);
-    AudioUnit unit = NULL;
-    if (!component || AudioComponentInstanceNew(component, &unit) != noErr) return 2;
+        rate != 48000 || route->channels != 1 || !on_route(route, rate)) return 2;
 
-    struct render_context ctx = {.channels = route->channels};
+    struct render_context ctx = {.feed_device = device, .channels = route->channels};
     struct converter conv = {.rate = (uint32_t)rate};
-    UInt32 on = 1, off = 0;
-    AURenderCallbackStruct callback = {render, &ctx};
-    const UInt32 frame_bytes = route->channels * sizeof(float);
-    AudioStreamBasicDescription format = {
-        rate, kAudioFormatLinearPCM, kAudioFormatFlagsNativeFloatPacked, frame_bytes, 1, frame_bytes, route->channels, 32, 0,
-    };
+    AudioDeviceIOProcID io = NULL;
     int result = 2;
     bool started = false;
-    if (AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &off, sizeof(off)) != noErr ||
-        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &on, sizeof(on)) != noErr ||
-        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, sizeof(device)) != noErr ||
-        AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format)) != noErr ||
-        AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback)) != noErr ||
-        AudioUnitInitialize(unit) != noErr || !on_route(unit, route, rate) || AudioOutputUnitStart(unit) != noErr) goto done;
+    if (AudioDeviceCreateIOProcID(device, render, &ctx, &io) != noErr) return 2;
+    if (!on_route(route, rate) || AudioDeviceStart(device, io) != noErr) goto done;
     started = true;
     uint64_t started_at = millis();
     while (!atomic_load_explicit(&ctx.ring.rendered, memory_order_acquire) && millis() - started_at < 400) {
@@ -204,7 +206,7 @@ static int stream_route(const struct route *route, bool *reported_ready)
         nanosleep(&pause, NULL);
     }
     uint32_t rendered = atomic_load_explicit(&ctx.ring.rendered, memory_order_acquire);
-    if (!rendered || !session_interactive() || !on_route(unit, route, rate)) goto done;
+    if (!rendered || !session_interactive() || !on_route(route, rate)) goto done;
     uint64_t last_render = millis();
     *reported_ready = true;
     if (printf("READY %s\n", route->name) < 0 || fflush(stdout) != 0) goto done;
@@ -219,7 +221,7 @@ static int stream_route(const struct route *route, bool *reported_ready)
         if (available < 0) break;
         const uint64_t now = millis();
         if (now >= check_at) {
-            if (!session_interactive() || !on_route(unit, route, rate)) break;
+            if (!session_interactive() || !on_route(route, rate)) break;
             uint32_t count_rendered = atomic_load_explicit(&ctx.ring.rendered, memory_order_acquire);
             if (count_rendered != rendered) {
                 rendered = count_rendered;
@@ -239,9 +241,8 @@ static int stream_route(const struct route *route, bool *reported_ready)
         if (tail) data[0] = data[count - 1];
     }
 done:
-    if (started) AudioOutputUnitStop(unit);
-    AudioUnitUninitialize(unit);
-    AudioComponentInstanceDispose(unit);
+    if (started) AudioDeviceStop(device, io);
+    AudioDeviceDestroyIOProcID(device, io);
     return result;
 }
 

@@ -19,6 +19,23 @@ final class NotificationCenterReader {
         case denied, unavailable, snapshot([Item])
     }
 
+    /// Prime only stored list entries, never the live banner that triggered the first scan.
+    /// Subsequent snapshots include list cards too; the worker persistently deduplicates them.
+    static func forwardingSnapshots(_ items: [Item], prime: Bool, primeList: Bool = false) -> [(items: [Item], prime: Bool)] {
+        if prime || primeList {
+            return [(items.filter { !$0.isTransient }, true), (items, false)]
+        }
+        return [(items, false)]
+    }
+
+    struct ScanStats {
+        var windows = 0
+        var visited = 0
+        var cards = 0
+        var limited = false
+    }
+
+    private(set) var stats = ScanStats()
     private let queue = DispatchQueue(label: "dev.iscreen.notification-center", qos: .utility)
     private static let bundleID = "com.apple.notificationcenterui"
     private static let cardMarkers: Set<String> = ["AXNotificationCenterAlert", "AXNotificationCenterBanner", "NotificationListItem"]
@@ -40,7 +57,7 @@ final class NotificationCenterReader {
         }
     }
 
-    func scan(completion: @escaping (Result) -> Void) {
+    func scan(includeContents: Bool = true, completion: @escaping (Result) -> Void) {
         guard Self.authorized else { completion(.denied); return }
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first else {
             completion(.unavailable)
@@ -50,32 +67,51 @@ final class NotificationCenterReader {
         queue.async {
             let root = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(root, 0.35)
-            let result = Self.read(root)
-            DispatchQueue.main.async { completion(result) }
+            var stats = ScanStats()
+            let result = Self.read(root, includeContents: includeContents, stats: &stats)
+            DispatchQueue.main.async {
+                self.stats = stats
+                completion(result)
+            }
         }
     }
 
-    private static func read(_ root: AXUIElement) -> Result {
+    private static func read(_ root: AXUIElement, includeContents: Bool, stats: inout ScanStats) -> Result {
         guard let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] else { return .unavailable }
+        stats.windows = windows.count
         let deadline = ProcessInfo.processInfo.systemUptime + 1.8
         var visited = Set<AXUIElement>()
         var items: [Item] = []
-        var stack = windows.reversed().map { ($0, 0) }
-        while let (node, depth) = stack.popLast(), visited.count < 360, items.count < 32 {
+        var stack = windows.reversed().map { ($0, 0, false) }
+        while let (node, depth, inNotificationList) = stack.popLast(), visited.count < 360, items.count < 32 {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             guard visited.insert(node).inserted else { continue }
             let identifier = text(node, kAXIdentifierAttribute)
             let subrole = text(node, kAXSubroleAttribute)
             let role = text(node, kAXRoleAttribute)
             if let marker = [subrole, identifier, role].first(where: cardMarkers.contains) {
-                if let item = readItem(node, identifier: identifier, transient: marker != "NotificationListItem", deadline: deadline) {
+                stats.cards += 1
+                let transient = isTransientCard(marker: marker, inNotificationList: inNotificationList)
+                if !includeContents {
+                    items.append(Item(app_id: "", app_name: "", os_notification_id: "", title: "", subtitle: "",
+                                      body: "", timestamp: 0, isTransient: transient))
+                } else if let item = readItem(node, identifier: identifier, transient: transient, deadline: deadline) {
                     items.append(item)
                 }
             } else if depth < 14 {
-                stack.append(contentsOf: children(node).prefix(80).reversed().map { ($0, depth + 1) })
+                let list = inNotificationList || role == kAXScrollAreaRole
+                stack.append(contentsOf: children(node).prefix(80).reversed().map { ($0, depth + 1, list) })
             }
         }
+        stats.visited = visited.count
+        stats.limited = !stack.isEmpty
         return .snapshot(items)
+    }
+
+    static func isTransientCard(marker: String, inNotificationList: Bool) -> Bool {
+        // Sequoia reuses AXNotificationCenterBanner for old cards in its scrollable
+        // history panel. Marker alone cannot distinguish a live banner from history.
+        !inNotificationList && marker != "NotificationListItem"
     }
 
     private static func readItem(_ node: AXUIElement, identifier: String, transient: Bool, deadline: TimeInterval) -> Item? {
@@ -143,13 +179,42 @@ final class NotificationCenterReader {
                     isTransient: transient)
     }
 
-    private static func sourceIdentity(_ element: AXUIElement) -> (id: String, name: String) {
-        var identifier = text(element, "AXApplicationBundleIdentifier")
-        if identifier.isEmpty { identifier = text(element, "AXStackingIdentifier") }
-        var name = text(element, "AXApplicationName")
-        if name.isEmpty, !identifier.isEmpty {
-            name = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first?.localizedName ?? ""
+    /// AXStackingIdentifier is a grouping descriptor, not an application ID:
+    /// bundleIdentifier=dev.example.app,threadIdentifier=conversation-1.
+    /// The thread belongs to the notification; only the bundle belongs to the source.
+    static func canonicalApplicationID(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.contains("=") {
+            for field in value.split(separator: ",") {
+                let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                if pair.count == 2, pair[0].trimmingCharacters(in: .whitespaces) == "bundleIdentifier" {
+                    return pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            return ""
         }
+        return value
+    }
+
+    static func applicationName(for identifier: String) -> String {
+        guard !identifier.isEmpty else { return "" }
+        if let name = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first?.localizedName {
+            return name
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
+            let bundle = Bundle(url: url)
+            return bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
+                ?? url.deletingPathExtension().lastPathComponent
+        }
+        return identifier
+    }
+
+    private static func sourceIdentity(_ element: AXUIElement) -> (id: String, name: String) {
+        var identifier = canonicalApplicationID(text(element, "AXApplicationBundleIdentifier"))
+        if identifier.isEmpty { identifier = canonicalApplicationID(text(element, "AXStackingIdentifier")) }
+        var name = text(element, "AXApplicationName")
+        if name.isEmpty, !identifier.isEmpty { name = applicationName(for: identifier) }
         return (identifier, name)
     }
 

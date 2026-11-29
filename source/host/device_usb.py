@@ -94,6 +94,8 @@ class UsbCommandHub:
         self._wake_dirty = False
         self._next_card_id = 1
         self._cards = deque(maxlen=8)
+        self._delivery_failures = deque(maxlen=64)
+        self._custom_fallbacks = {}
         self._cancel_pending = False
         self._mic_ctrl_pending = None
         self._board_caps = 0
@@ -141,6 +143,8 @@ class UsbCommandHub:
                 0,
                 0,
             )
+            if len(self._cards) == self._cards.maxlen:
+                self._delivery_failures.append(self._cards[0][1])
             self._cards.append((now, eid, dedup_key or f'card-{eid}', fallback_payload, custom_morph))
             return eid
 
@@ -152,11 +156,15 @@ class UsbCommandHub:
             self._custom_busy_until = 0.0
 
     def notify_card_ack(self, event_id, ack_name):
-        if ack_name in ('completed', 'dismissed', 'dropped'):
-            with self._lock:
-                if self._custom_busy_eid == event_id:
-                    self._custom_busy_eid = None
-                    self._custom_busy_until = 0.0
+        with self._lock:
+            if ack_name == 'dropped' and event_id in self._custom_fallbacks:
+                ts, eid, _, fallback_payload, _ = self._custom_fallbacks.pop(event_id)
+                self._cards.append((monotonic(), eid, f'fallback-{eid}', fallback_payload, None))
+            elif ack_name in ('completed', 'dismissed', 'dropped'):
+                self._custom_fallbacks.pop(event_id, None)
+            if self._custom_busy_eid == event_id:
+                self._custom_busy_eid = None
+                self._custom_busy_until = 0.0
 
     def send_mic_lease(self, lease_ms):
         with self._lock:
@@ -185,6 +193,12 @@ class UsbCommandHub:
         with self._lock:
             return {'proto': self._board_proto, 'caps': self._board_caps, 'port': self._connected_port}
 
+    def pop_delivery_failures(self):
+        with self._lock:
+            failures = list(self._delivery_failures)
+            self._delivery_failures.clear()
+            return failures
+
     def pop_outgoing_frames(self):
         """Drain control frames to transmit once READY + CAPS have settled."""
         frames = []
@@ -201,6 +215,8 @@ class UsbCommandHub:
                 self._custom_busy_eid = None
                 self._custom_busy_until = 0.0
 
+            while self._cards and now - self._cards[0][0] >= CARD_TTL_S:
+                self._delivery_failures.append(self._cards.popleft()[1])
             if self._board_caps & CAP_CARDS:
                 while self._cards:
                     ts, eid, dkey, fallback_payload, custom = self._cards[0]
@@ -208,10 +224,16 @@ class UsbCommandHub:
                         self._cards.popleft()
                         continue
 
+                    if custom is not None and not (self._board_caps & CAP_CUSTOM_ROUTES):
+                        fallback_payload = bytearray(fallback_payload)
+                        fallback_payload[0] = min(6, int(fallback_payload[0]))
+                        self._cards[0] = (ts, eid, dkey, bytes(fallback_payload), None)
+                        custom = None
                     if custom is not None and (self._board_caps & CAP_CUSTOM_ROUTES):
                         if self._custom_busy_eid is not None:
                             break
                         self._cards.popleft()
+                        self._custom_fallbacks[eid] = (ts, eid, dkey, fallback_payload, None)
                         ink0, ink1, ink2 = custom['inks']
                         hold_ms = int(custom['hold_ms'])
                         src_col = int(custom['source_color']) & 0xFFFF
@@ -312,7 +334,8 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
     session = secrets.randbits(32) or 1
     last_ready = None
     first_ready_emitted = False
-    caps_queried = False
+    caps_received = False
+    caps_query_at = 0.0
     started = monotonic()
     hello_at = started
     turn = expected = None
@@ -341,13 +364,18 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
             if now - (last_ready if last_ready is not None else started) >= 4:
                 break
 
-            # Rotate session ID immediately when voice_wake toggles so board arms/disarms wake_armed at once
-            if turn is None and hub.consume_wake_dirty():
+            # A power transition is safety-critical: abort an in-flight voice turn so
+            # the new HELLO session reaches the board immediately. The firmware only
+            # re-arms local wake from its session-change -> show_idle path; waiting for
+            # a cloud response here can otherwise leave both input routes disabled.
+            if hub.consume_wake_dirty():
+                clear_turn()
                 new_sess = secrets.randbits(32) or 1
                 if new_sess == session:
                     new_sess = (session + 1) & 0xFFFFFFFF or 1
                 session = new_sess
-                caps_queried = False
+                caps_received = False
+                caps_query_at = 0.0
                 hello_at = now
 
             wake_flag = hub.voice_wake
@@ -361,12 +389,13 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
                         first_ready_emitted = True
                         ready(name, wake_flag)
                     last_ready = monotonic()
-                    if not caps_queried:
-                        caps_queried = True
+                    if not caps_received and monotonic() >= caps_query_at:
+                        caps_query_at = monotonic() + 1.0
                         send(CAPS_QUERY, session, struct.pack('<I', 0x0F))
                 elif last_ready is None:
                     continue
-                elif kind == CAPS_REPLY and len(payload) >= 4:
+                elif kind == CAPS_REPLY and sequence == session and len(payload) >= 4:
+                    caps_received = True
                     proto, caps, _ = struct.unpack_from('<BBH', payload)
                     hub.on_caps_reply(proto, caps)
                     if on_caps_ready:
@@ -436,6 +465,9 @@ def usb_session(port, name, voice, pipe, stop, ready, notify, playback, hub, job
             if last_ready is not None and turn is None:
                 for out_kind, out_seq, out_payload in hub.pop_outgoing_frames():
                     send(out_kind, out_seq, out_payload)
+                for event_id in hub.pop_delivery_failures():
+                    if on_card_ack:
+                        on_card_ack(event_id, 'expired')
     except (serial.SerialException, OSError):
         pass
     finally:

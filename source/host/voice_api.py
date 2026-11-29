@@ -149,6 +149,8 @@ class VoicePipe:
         self.lock = Lock()
         self.turn_lock = Lock()
         self.connected = False
+        self.startup_error = ''
+        self.read_done = Event()
         Thread(target=self.read, daemon=True).start()
 
     @staticmethod
@@ -178,14 +180,23 @@ class VoicePipe:
                         continue
                 elif line.startswith('{'):
                     try:
-                        self.connected = self.connected or json.loads(line).get('type') == self.ready_event
-                    except ValueError:
+                        event = json.loads(line)
+                        self.connected = self.connected or event.get('type') == self.ready_event
+                        if event.get('type') == 'error':
+                            self.startup_error = {
+                                'invalid_setup': 'BaoCode 配对链接无效或已过期，请生成新的链接后重试。',
+                                'state_io': '无法保存 BaoCode 配对状态，请检查当前账户文件权限。',
+                                'no_bot': 'BaoCode 已连接，但尚未配置 Bot；请先在 BaoCode 添加 Bot 再重试。',
+                                'bridge_failed': 'BaoCode 连接失败，请确认电脑在线、配对请求已确认且至少配置一个 Bot。',
+                            }.get(event.get('code'), 'BaoCode 桥接程序启动失败。')
+                    except (ValueError, AttributeError):
                         continue
         finally:
             self.connected = False
             with self.lock:
                 for queue in self.pending.values():
                     self.publish_latest(queue, (None, True))
+            self.read_done.set()
 
     def snapshots(self, text):
         if not self.turn_lock.acquire(blocking=False):
@@ -252,14 +263,23 @@ class LazyVoicePipe:
         with self._lock:
             if self._closed:
                 return False
+            previous_child = None
             if self._pipe is not None and self._child is not None and self._child.poll() is None:
-                self._last_used = monotonic()
-                return self._pipe.connected
+                if not pairing_code:
+                    self._last_used = monotonic()
+                    return self._pipe.connected
+                if self._pipe.turn_lock.locked():
+                    if self._on_event:
+                        self._on_event('voice-error', '对话进行中，请结束本轮对话后重试配对')
+                    return False
+                previous_child = self._child
+                self._child = None
+                self._pipe = None
             if not pairing_code and not self._has_saved:
                 return False
             if self._warm_done.is_set():
                 self._warm_done.clear()
-                Thread(target=self._boot, args=(pairing_code,), daemon=True).start()
+                Thread(target=self._boot, args=(pairing_code, previous_child), daemon=True).start()
             elif pairing_code:
                 if self._on_event:
                     self._on_event('voice-error', '已有 BaoCode 连接正在启动，请稍后重试配对')
@@ -271,10 +291,12 @@ class LazyVoicePipe:
         with self._lock:
             return self._pipe is not None and self._pipe.connected
 
-    def _boot(self, pairing_code):
+    def _boot(self, pairing_code, previous_child=None):
         child = cleanup_file = None
         keep = False
         try:
+            if previous_child is not None:
+                self._terminate_child(previous_child)
             child, cleanup_file = self._launcher(pairing_code)
             with self._lock:
                 if self._closed:
@@ -282,8 +304,10 @@ class LazyVoicePipe:
                 self._starting_child = child
             pipe = VoicePipe(child)
             deadline = monotonic() + 35.0
-            while not pipe.connected and child.poll() is None and monotonic() < deadline:
+            while not pipe.connected and not pipe.startup_error and child.poll() is None and monotonic() < deadline:
                 sleep(0.08)
+            if child.poll() is not None:
+                pipe.read_done.wait(0.25)
             with self._lock:
                 if self._closed:
                     return
@@ -297,10 +321,13 @@ class LazyVoicePipe:
                 if keep:
                     self._on_event('paired', 'BaoCode 已就绪')
                 else:
-                    self._on_event('voice-error', 'BaoCode 暂未就绪，请检查 Dart 环境、配对链接与网络')
-        except Exception:
+                    self._on_event('voice-error', pipe.startup_error or
+                                   'BaoCode 连接超时，请检查网络并在 BaoCode 中确认配对请求。')
+        except Exception as error:
             if self._on_event:
-                self._on_event('voice-error', '无法启动 BaoCode，请检查 Dart 与本地桥接依赖')
+                # Expose only trusted setup messages, never a raw exception containing credentials.
+                message = str(error) if getattr(error, 'safe_for_ui', False) else '无法启动内置 BaoCode 桥接程序，请重新构建完整应用。'
+                self._on_event('voice-error', message)
         finally:
             if cleanup_file is not None:
                 try:

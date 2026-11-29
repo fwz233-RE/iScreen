@@ -23,6 +23,7 @@ struct WorkerConfiguration: Encodable {
 enum KeychainStore {
     private static let service = "dev.tuyaopen.iscreen"
     private static let account = "deepseek-api-key"
+    private static let pairingAccount = "baocode-pairing-link"
     private static let lock = NSLock()
     private static var cachedKey: String?
     private static var loaded = false
@@ -57,6 +58,53 @@ enum KeychainStore {
         loaded = true
         lock.unlock()
         return true
+    }
+
+    static func savePairing(_ pairing: String) -> Bool {
+        saveSecret(pairing, account: pairingAccount)
+    }
+
+    static func loadPairing() -> String {
+        loadSecret(account: pairingAccount)
+    }
+
+    static func clearPairing() -> Bool {
+        deleteSecret(account: pairingAccount)
+    }
+
+    private static func saveSecret(_ value: String, account: String) -> Bool {
+        let data = Data(value.utf8)
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        let update = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        var insert = query
+        insert[kSecValueData as String] = data
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func loadSecret(account: String) -> String {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func deleteSecret(account: String) -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     static func hasApiKey() -> Bool {

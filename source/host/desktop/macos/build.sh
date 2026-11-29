@@ -25,10 +25,23 @@ mkdir -p -- "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 APP="$OUTPUT_DIR/iScreen.app"
 PYTHON="${ISCREEN_PYTHON:-python3}"
+CODESIGN_IDENTITY="${ISCREEN_CODESIGN_IDENTITY:--}"
+if [[ "$CODESIGN_IDENTITY" == - ]]; then
+    printf '%s\n' \
+        'Warning: ad-hoc signing does not provide a stable signing identity across rebuilds.' \
+        'Accessibility/TCC and Keychain approvals may need to be granted again. Set ISCREEN_CODESIGN_IDENTITY to a real signing identity and keep /Applications/iScreen.app as the fixed install location.' >&2
+fi
 if ! "$PYTHON" -I -c 'import sys, pip; raise SystemExit(sys.version_info < (3, 9))'; then
     printf '%s\n' 'Install Python 3.9+ with pip or set ISCREEN_PYTHON to its executable.' >&2
     exit 1
 fi
+
+BRIDGE_BUNDLE="${ISCREEN_BRIDGE_BUNDLE:-$SCRIPT_DIR/build/bridge}"
+if [[ ! -x "$BRIDGE_BUNDLE/bin/iscreen_bao_bridge" || ! -f "$BRIDGE_BUNDLE/lib/libbao_iroh.dylib" ]]; then
+    printf '%s\n' 'Missing standalone BaoCode bridge. Run build-bridge.py first, or set ISCREEN_BRIDGE_BUNDLE to its output.' >&2
+    exit 1
+fi
+"$BRIDGE_BUNDLE/bin/iscreen_bao_bridge" --self-check
 
 xcrun --find swiftc >/dev/null
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
@@ -49,19 +62,35 @@ mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources/python"
 xcrun swiftc -swift-version 5 -parse-as-library -O \
     -sdk "$SDK_PATH" -target "${ARCH}-apple-macosx13.0" \
     -framework AppKit -framework Security -framework WebKit -framework ApplicationServices -framework ServiceManagement -framework CoreAudio \
-    "$SCRIPT_DIR/App.swift" "$SCRIPT_DIR/SharedWebView.swift" "$SCRIPT_DIR/WorkerController.swift" \
+    "$SCRIPT_DIR/App.swift" "$SCRIPT_DIR/AppLifecycle.swift" "$SCRIPT_DIR/SharedWebView.swift" "$SCRIPT_DIR/WorkerController.swift" \
     "$SCRIPT_DIR/BalanceController.swift" "$SCRIPT_DIR/LoginItem.swift" "$SCRIPT_DIR/NotificationCenterReader.swift" \
     "$SCRIPT_DIR/CoreAudioDevices.swift" "$SCRIPT_DIR/AppIconHalftone.swift" "$SCRIPT_DIR/MicDriverManager.swift" \
     -o "$BUNDLE/Contents/MacOS/iScreen"
 cp "$SCRIPT_DIR/Info.plist" "$BUNDLE/Contents/Info.plist"
 RESOURCES="$BUNDLE/Contents/Resources"
+cp -R "$BRIDGE_BUNDLE" "$RESOURCES/bridge"
+# Sign inside-out, modifying only the staged copy of the standalone bridge.
+for library in "$RESOURCES/bridge/lib/"*.dylib; do
+    [[ -f "$library" ]] || continue
+    /usr/bin/codesign --force --sign "$CODESIGN_IDENTITY" "$library"
+    /usr/bin/codesign --verify --strict "$library"
+done
+# Keep Dart's existing executable entitlements/signing flags when changing identity.
+/usr/bin/codesign --force --sign "$CODESIGN_IDENTITY" \
+    --preserve-metadata=entitlements,flags "$RESOURCES/bridge/bin/iscreen_bao_bridge"
+/usr/bin/codesign --verify --strict "$RESOURCES/bridge/bin/iscreen_bao_bridge"
+"$RESOURCES/bridge/bin/iscreen_bao_bridge" --self-check
 mkdir -p "$RESOURCES/host" "$RESOURCES/embedded/include" "$RESOURCES/ui" "$RESOURCES/mic"
 xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -target "${ARCH}-apple-macosx13.0" -isysroot "$SDK_PATH" \
-    -framework AudioUnit -framework CoreAudio -framework CoreFoundation -framework CoreGraphics \
+    -framework CoreAudio -framework CoreFoundation -framework CoreGraphics \
     "$SCRIPT_DIR/MicOutput.c" -o "$RESOURCES/mic/iscreen-mic-output"
-/usr/bin/codesign --force --sign - "$RESOURCES/mic/iscreen-mic-output"
-# Package the signed HAL bundle as an optional artifact. Building does not install it.
+/usr/bin/codesign --force --sign "$CODESIGN_IDENTITY" "$RESOURCES/mic/iscreen-mic-output"
+/usr/bin/codesign --verify --strict "$RESOURCES/mic/iscreen-mic-output"
+# The standalone driver builder signs ad hoc; re-sign its bundled output with the
+# app identity without changing that script or installing the driver.
 bash "$SCRIPT_DIR/VirtualMicDriver/build-driver.sh" "$RESOURCES/mic/iScreenVirtualMic.driver"
+/usr/bin/codesign --force --sign "$CODESIGN_IDENTITY" "$RESOURCES/mic/iScreenVirtualMic.driver"
+/usr/bin/codesign --verify --strict "$RESOURCES/mic/iScreenVirtualMic.driver"
 cp "$SCRIPT_DIR/VirtualMicDriver/install-driver.sh" "$RESOURCES/mic/install-driver.sh"
 chmod +x "$RESOURCES/mic/install-driver.sh"
 UI_DIR="$HOST_DIR/../shared/ui"
@@ -71,7 +100,7 @@ for module in desktop_worker device_usb icon_morph macos_mic macos_usb notificat
 done
 cp "$HOST_DIR/../embedded/include/iscreen_card_assets.h" "$RESOURCES/embedded/include/"
 find "$RESOURCES/python" -type d -name __pycache__ -prune -exec rm -rf -- {} +
-/usr/bin/codesign --force --sign - "$BUNDLE"
+/usr/bin/codesign --force --sign "$CODESIGN_IDENTITY" "$BUNDLE"
 /usr/bin/codesign --verify --strict "$BUNDLE"
 # Leave the previous bundle alone until compilation and signing are complete.
 if [[ -e "$APP" || -L "$APP" ]]; then

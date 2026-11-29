@@ -63,20 +63,29 @@ enum MicDriverManager {
         }
         let source = "do shell script \"/bin/bash \" & quoted form of \(appleScriptString(script.path)) "
             + "& \" \" & quoted form of \(appleScriptString(driver.path)) with administrator privileges"
-        DispatchQueue.main.async {
-            guard let appleScript = NSAppleScript(source: source) else {
-                completion(.failure(InstallError(message: "无法创建驱动安装脚本。")))
-                return
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", source]
+            process.standardOutput = FileHandle.nullDevice
+            let errors = Pipe()
+            process.standardError = errors
+            let result: Result<Void, InstallError>
+            do {
+                try process.run()
+                let data = errors.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 {
+                    result = .success(())
+                } else {
+                    let message = String(data: data, encoding: .utf8) ?? "未知错误"
+                    result = .failure(InstallError(message: message.contains("(-128)")
+                        ? "已取消管理员授权。" : "驱动安装失败：\(message)"))
+                }
+            } catch {
+                result = .failure(InstallError(message: "无法启动驱动安装脚本。"))
             }
-            var error: NSDictionary?
-            _ = appleScript.executeAndReturnError(&error)
-            if let error {
-                let number = error[NSAppleScript.errorNumber] as? Int ?? 0
-                let message = error[NSAppleScript.errorMessage] as? String ?? "未知错误"
-                completion(.failure(InstallError(message: number == -128 ? "已取消管理员授权。" : "驱动安装失败：\(message)")))
-                return
-            }
-            completion(.success(()))
+            DispatchQueue.main.async { completion(result) }
         }
     }
 

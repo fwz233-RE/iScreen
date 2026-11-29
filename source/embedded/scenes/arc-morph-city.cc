@@ -638,7 +638,7 @@ void segment(Grid<100, 34> &g, const V<double> &a, const V<double> &b,
               sx = float(dx), sy = float(dy), sz = float(dz),
               inverse = 1.0f / count, fbias = float(bias);
   // Clip sample indices in float with padding for the exact coordinate checks below.
-  const auto clip = [&](float start, float delta, float limit) {
+  const auto clip = [&](float start, float delta, float limit) -> bool {
     constexpr float padding = .002f;
     const float end = start + delta;
     if (std::min(start, end) >= 0 && std::max(start, end) < limit) return true;

@@ -111,6 +111,11 @@ class DeepSeekRuleEngine:
         self._opener = build_opener(_NoRedirect())
 
     @property
+    def has_key(self):
+        with self._lock:
+            return bool(self._api_key)
+
+    @property
     def version(self):
         with self._lock:
             return self._version
@@ -136,8 +141,9 @@ class DeepSeekRuleEngine:
                             })
                 self._rules = normalized
                 changed = True
-            if paused is not None:
+            if paused is not None and self._paused != bool(paused):
                 self._paused = bool(paused)
+                changed = True
             if disabled_sources is not None:
                 self._disabled_sources = {str(s).strip().lower() for s in disabled_sources if str(s).strip()}
                 changed = True
@@ -252,9 +258,19 @@ class DeepSeekRuleEngine:
 
         try:
             envelope = json.loads(raw)
-            choice = envelope['choices'][0]
-            parsed = json.loads(choice['message']['content'])
-            notify = bool(parsed.get('notify', False))
+            if not isinstance(envelope, dict):
+                raise ValueError('Invalid response envelope')
+            choices = envelope.get('choices')
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise ValueError('Invalid response choices')
+            choice = choices[0]
+            message = choice.get('message')
+            if not isinstance(message, dict) or not isinstance(message.get('content'), str):
+                raise ValueError('Invalid response message')
+            parsed = json.loads(message['content'])
+            if not isinstance(parsed, dict) or not isinstance(parsed.get('notify'), bool):
+                raise ValueError('Invalid notification verdict')
+            notify = parsed['notify']
             raw_tpl = str(parsed.get('template') or parsed.get('card') or fallback_kind).strip()
             morph_kind = TEMPLATE_TO_MORPH_KIND.get(raw_tpl, fallback_kind)
             count_val = parsed.get('count', candidate.count)
@@ -278,9 +294,16 @@ class DeepSeekRuleEngine:
             card = raw_tpl if raw_tpl in CARD_TEMPLATE_IDS else legacy_card_map.get(morph_kind, fallback_card)
 
             conf = float(parsed.get('confidence', 0.85))
-            lp_content = (choice.get('logprobs') or {}).get('content')
+            if not math.isfinite(conf):
+                raise ValueError('Invalid confidence')
+            logprobs = choice.get('logprobs')
+            if logprobs is not None and not isinstance(logprobs, dict):
+                raise ValueError('Invalid response logprobs')
+            lp_content = (logprobs or {}).get('content')
             if isinstance(lp_content, list):
                 for tok in lp_content:
+                    if not isinstance(tok, dict):
+                        raise ValueError('Invalid response token')
                     t_str = str(tok.get('token', '')).strip().lower()
                     if t_str in ('true', 'false') and isinstance(tok.get('logprob'), (int, float)):
                         conf = math.exp(max(-10.0, min(0.0, float(tok['logprob']))))
@@ -300,7 +323,7 @@ class DeepSeekRuleEngine:
                 rule_version=start_ver,
                 reason=reason,
             )
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             err_msg = '云端响应解析失败，已跳过当次提醒'
             return RuleVerdict(False, fallback_card, fallback_kind, CARD_TEMPLATE_IDS[fallback_card], candidate.count,
                                candidate.accent_rgb565, '', 0.0, ms, start_ver, err_msg, skipped_error=err_msg)

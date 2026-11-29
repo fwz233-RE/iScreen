@@ -80,7 +80,9 @@ static void refresh_orientation(lv_timer_t *timer)
         return;
     }
 
-    const int32_t angle = (int32_t)(degrees * 10.0f);
+    // `degrees` points the device's apparent up direction. The rendered
+    // content must counter-rotate to keep the UI upright.
+    const int32_t angle = (int32_t)(-degrees * 10.0f);
     if (!logged_orientation) {
         PR_NOTICE("iScreen: gravity-based UI angle %d tenths of a degree", (int)angle);
         logged_orientation = true;
