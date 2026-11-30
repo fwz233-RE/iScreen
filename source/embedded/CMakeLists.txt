@@ -49,8 +49,8 @@ set(ISCREEN_SCENE_RENDERERS
 )
 set_source_files_properties(${ISCREEN_SCENE_RENDERERS} PROPERTIES COMPILE_OPTIONS "-O2")
 
-# Keep the shared Halftone path and known tight renderers at the
-# optimization level used for their device frame-time measurements.
+# Keep the renderer set within the board's OTA partition. The previous
+# -O3 overrides made the final compressed image exceed the OTA slot.
 set_source_files_properties(
     ${APP_PATH}/scenes/halftone.c
     ${APP_PATH}/scenes/cascades-scenes.cc
@@ -60,7 +60,7 @@ set_source_files_properties(
     ${APP_PATH}/scenes/photo-scenes.cc
     ${APP_PATH}/scenes/strip-solids.cc
     ${APP_PATH}/scenes/water-weather.cc
-    PROPERTIES COMPILE_OPTIONS "-O3"
+    PROPERTIES COMPILE_OPTIONS "-Os"
 )
 
 # Use size optimization on these renderers to fit the board's OTA slot.

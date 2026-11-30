@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ffi';
 
 import 'package:bao_link/bao_link_io.dart';
 
@@ -36,11 +37,20 @@ Future<void> main(List<String> arguments) async {
     exitCode = 1;
   }
   // The standalone transport keeps its native callback alive until process exit.
+  await _output;
   await stdout.flush();
   exit(exitCode);
 }
 
 Future<void> _run(List<String> arguments) async {
+  if (arguments.contains('--self-check')) {
+    // Validate that the compiled bundle contains its native transport without
+    // opening an endpoint, reading credentials, or contacting the network.
+    final library = File.fromUri(Platform.script.resolve('../lib/libbao_iroh.dylib'));
+    DynamicLibrary.open(library.path).lookup<NativeFunction<Int32 Function(Pointer<Void>)>>('bi_init');
+    _write({'type': 'bridge-self-check', 'ok': true});
+    return;
+  }
   final simulator = _argument(arguments, '--simulator');
   final voicePipe = arguments.contains('--voice-pipe');
   if (voicePipe && simulator != null) {
@@ -111,7 +121,9 @@ Future<void> _run(List<String> arguments) async {
     } else {
       final selectedBot = bot ?? await _firstBot(peer);
       if (selectedBot == null) {
-        throw const FormatException('No BaoCode bot is configured');
+        _write({'type': 'error', 'code': 'no_bot', 'message': 'No BaoCode bot is configured'});
+        exitCode = 1;
+        return;
       }
       if (voicePipe) {
         await _serveVoiceCommands(selectedBot, peer);
@@ -211,10 +223,10 @@ Future<void> _handleVoiceLine(SimulatorSession session, String line) async {
   if (request case {'id': final String id, 'text': final String text}
       when text.trim().isNotEmpty) {
     final reply = await session.voice(text.trim(), onUpdate: (snapshot) {
-      stdout.writeln('ISCREEN_VOICE\t${jsonEncode({'id': id, 'text': snapshot, 'done': false})}');
+      _writeVoice({'id': id, 'text': snapshot, 'done': false});
     });
-    stdout.writeln('ISCREEN_VOICE\t${jsonEncode({'id': id, 'text': reply, 'done': true})}');
-    await stdout.flush();
+    _writeVoice({'id': id, 'text': reply, 'done': true});
+    await _output;
   }
 }
 
@@ -392,7 +404,16 @@ String? _argument(List<String> arguments, String name) {
   return arguments[index + 1];
 }
 
-void _write(Map<String, Object?> message) {
-  stdout.writeln(jsonEncode(message));
-  stdout.flush();
+Future<void> _output = Future.value();
+
+void _write(Map<String, Object?> message) => _writeLine(jsonEncode(message));
+
+void _writeVoice(Map<String, Object?> message) => _writeLine('ISCREEN_VOICE\t${jsonEncode(message)}');
+
+void _writeLine(String line) {
+  // Serialize flushes: concurrent unawaited flush() calls bind stdout twice.
+  _output = _output.then((_) async {
+    stdout.writeln(line);
+    await stdout.flush();
+  });
 }

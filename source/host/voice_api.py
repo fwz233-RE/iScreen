@@ -5,8 +5,8 @@ import json
 import re
 from queue import Empty, Full, Queue
 import subprocess
-from threading import Lock, Thread
-from time import monotonic
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
@@ -36,6 +36,10 @@ class DeepSeekVoice:
     def set_key(self, key):
         with self._lock:
             self.key = (key or '').strip()
+
+    def has_key(self):
+        with self._lock:
+            return bool(self.key)
 
     def request(self, method, content_type, blob, limit):
         with self._lock:
@@ -145,6 +149,8 @@ class VoicePipe:
         self.lock = Lock()
         self.turn_lock = Lock()
         self.connected = False
+        self.startup_error = ''
+        self.read_done = Event()
         Thread(target=self.read, daemon=True).start()
 
     @staticmethod
@@ -174,14 +180,23 @@ class VoicePipe:
                         continue
                 elif line.startswith('{'):
                     try:
-                        self.connected = self.connected or json.loads(line).get('type') == self.ready_event
-                    except ValueError:
+                        event = json.loads(line)
+                        self.connected = self.connected or event.get('type') == self.ready_event
+                        if event.get('type') == 'error':
+                            self.startup_error = {
+                                'invalid_setup': 'BaoCode 配对链接无效或已过期，请生成新的链接后重试。',
+                                'state_io': '无法保存 BaoCode 配对状态，请检查当前账户文件权限。',
+                                'no_bot': 'BaoCode 已连接，但尚未配置 Bot；请先在 BaoCode 添加 Bot 再重试。',
+                                'bridge_failed': 'BaoCode 连接失败，请确认电脑在线、配对请求已确认且至少配置一个 Bot。',
+                            }.get(event.get('code'), 'BaoCode 桥接程序启动失败。')
+                    except (ValueError, AttributeError):
                         continue
         finally:
             self.connected = False
             with self.lock:
                 for queue in self.pending.values():
                     self.publish_latest(queue, (None, True))
+            self.read_done.set()
 
     def snapshots(self, text):
         if not self.turn_lock.acquire(blocking=False):
@@ -229,7 +244,10 @@ class LazyVoicePipe:
         self._pipe = None
         self._child = None
         self._last_used = 0.0
-        self._warming = False
+        self._warm_done = Event()
+        self._warm_done.set()
+        self._closed = False
+        self._starting_child = None
 
     @property
     def connected(self):
@@ -241,52 +259,89 @@ class LazyVoicePipe:
         return self._has_saved
 
     def ensure_warm(self, pairing_code='', timeout_s=0.0):
-        """Start bridge asynchronously (e.g. on AUDIO_START) or wait for initial one-time pairing."""
+        """Start one bridge; a voice turn can wait for an already-running startup."""
         with self._lock:
+            if self._closed:
+                return False
+            previous_child = None
             if self._pipe is not None and self._child is not None and self._child.poll() is None:
-                self._last_used = monotonic()
-                return self._pipe.connected
+                if not pairing_code:
+                    self._last_used = monotonic()
+                    return self._pipe.connected
+                if self._pipe.turn_lock.locked():
+                    if self._on_event:
+                        self._on_event('voice-error', '对话进行中，请结束本轮对话后重试配对')
+                    return False
+                previous_child = self._child
+                self._child = None
+                self._pipe = None
             if not pairing_code and not self._has_saved:
                 return False
-            if self._warming and timeout_s <= 0:
-                return False
-            self._warming = True
-
-        def _boot():
-            try:
-                child, cleanup_file = self._launcher(pairing_code)
-                pipe = VoicePipe(child)
-                deadline = monotonic() + (timeout_s if timeout_s > 0 else 35.0)
-                while not pipe.connected and child.poll() is None and monotonic() < deadline:
-                    monotonic_sleep = 0.08
-                    import time
-                    time.sleep(monotonic_sleep)
-                cleanup_file.unlink(missing_ok=True)
-                if pipe.connected:
-                    with self._lock:
-                        self._child = child
-                        self._pipe = pipe
-                        self._has_saved = True
-                        self._last_used = monotonic()
-                    if self._on_event:
-                        self._on_event('paired', 'BaoCode 已就绪')
-                else:
-                    self._terminate_child(child)
-                    if pairing_code and self._on_event:
-                        self._on_event('voice-error', 'BaoCode 配对超时，请检查配对链接与网络')
-            except Exception as exc:
+            if self._warm_done.is_set():
+                self._warm_done.clear()
+                Thread(target=self._boot, args=(pairing_code, previous_child), daemon=True).start()
+            elif pairing_code:
                 if self._on_event:
-                    self._on_event('voice-error', str(exc))
-            finally:
-                with self._lock:
-                    self._warming = False
+                    self._on_event('voice-error', '已有 BaoCode 连接正在启动，请稍后重试配对')
+                return False
 
-        if timeout_s > 0:
-            _boot()
+        if timeout_s <= 0:
+            return True
+        self._warm_done.wait(timeout_s)
+        with self._lock:
+            return self._pipe is not None and self._pipe.connected
+
+    def _boot(self, pairing_code, previous_child=None):
+        child = cleanup_file = None
+        keep = False
+        try:
+            if previous_child is not None:
+                self._terminate_child(previous_child)
+            child, cleanup_file = self._launcher(pairing_code)
             with self._lock:
-                return self._pipe is not None and self._pipe.connected
-        Thread(target=_boot, daemon=True).start()
-        return True
+                if self._closed:
+                    return
+                self._starting_child = child
+            pipe = VoicePipe(child)
+            deadline = monotonic() + 35.0
+            while not pipe.connected and not pipe.startup_error and child.poll() is None and monotonic() < deadline:
+                sleep(0.08)
+            if child.poll() is not None:
+                pipe.read_done.wait(0.25)
+            with self._lock:
+                if self._closed:
+                    return
+                if pipe.connected:
+                    self._child = child
+                    self._pipe = pipe
+                    self._has_saved = True
+                    self._last_used = monotonic()
+                    keep = True
+            if self._on_event:
+                if keep:
+                    self._on_event('paired', 'BaoCode 已就绪')
+                else:
+                    self._on_event('voice-error', pipe.startup_error or
+                                   'BaoCode 连接超时，请检查网络并在 BaoCode 中确认配对请求。')
+        except Exception as error:
+            if self._on_event:
+                # Expose only trusted setup messages, never a raw exception containing credentials.
+                message = str(error) if getattr(error, 'safe_for_ui', False) else '无法启动内置 BaoCode 桥接程序，请重新构建完整应用。'
+                self._on_event('voice-error', message)
+        finally:
+            if cleanup_file is not None:
+                try:
+                    cleanup_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            with self._lock:
+                if self._starting_child is child:
+                    self._starting_child = None
+            try:
+                if not keep and child is not None:
+                    self._terminate_child(child)
+            finally:
+                self._warm_done.set()
 
     def snapshots(self, text):
         if not self._has_saved:
@@ -320,9 +375,17 @@ class LazyVoicePipe:
 
     def close(self):
         with self._lock:
+            self._closed = True
             child = self._child
+            starting = self._starting_child
             self._child = None
             self._pipe = None
+        if starting is not None and starting is not child:
+            try:
+                starting.terminate()
+            except OSError:
+                pass
+            self._warm_done.wait(2)
         if child is not None:
             self._terminate_child(child)
 

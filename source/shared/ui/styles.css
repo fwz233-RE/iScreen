@@ -35,11 +35,15 @@
   margin: 0;
   padding: 0;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   -webkit-font-smoothing: antialiased;
 }
 
-input, textarea {
+input, textarea, [contenteditable="true"] {
   user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 html, body {
@@ -69,6 +73,7 @@ html, body {
 }
 
 .titlebar {
+  position: relative;
   height: 44px;
   flex-shrink: 0;
   display: flex;
@@ -76,6 +81,45 @@ html, body {
   justify-content: space-between;
   padding: 0 8px 0 22px;
 }
+
+/* Keep the shared custom titlebar on macOS, including its traffic lights. */
+.mac-host .titlebar {
+  display: flex;
+  padding-left: 116px;
+  -webkit-app-region: drag;
+}
+.mac-host .titlebar-brand,
+.mac-host .titlebar button,
+.mac-host .window-controls {
+  -webkit-app-region: no-drag;
+}
+.mac-host .window-controls { display: none; }
+.mac-traffic-lights {
+  position: absolute;
+  left: 22px;
+  top: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 3;
+}
+.mac-traffic-light {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, .18), 0 0.5px 1px rgba(0, 0, 0, .14);
+  cursor: pointer;
+}
+.mac-close { background: #ff5f57; }
+.mac-minimize { background: #febc2e; }
+.mac-zoom { background: #28c840; }
+.mac-traffic-light:hover { filter: brightness(.92); }
+.mac-traffic-light:active { filter: brightness(.82); }
+.mac-host .seg3-tab:disabled,
+.mac-host .flyout-mode-btn:disabled { opacity: .52; cursor: not-allowed; }
 
 .titlebar-brand {
   display: flex;

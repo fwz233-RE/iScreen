@@ -15,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import time
 
@@ -235,6 +234,9 @@ class NotificationTracker:
             return True
         return False
 
+    def clear_pending(self):
+        self._pending_bursts.clear()
+
     @staticmethod
     def _sig_key(item):
         return f'{item.platform}|{item.os_notification_id}|{item.content_hash}'
@@ -421,50 +423,3 @@ def windows_session_unlocked():
             user32.CloseDesktop(hdesk)
     except OSError:
         return True
-
-
-class MacAXNotificationScanner:
-    """Scan macOS NotificationCenter (com.apple.notificationcenterui) via ApplicationServices AXUIElement."""
-
-    def __init__(self):
-        self._available = sys.platform == 'darwin'
-        self._app_services = None
-        self._cf = None
-        if self._available:
-            self._bind_frameworks()
-
-    def _bind_frameworks(self):
-        try:
-            self._app_services = ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
-            self._cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-            self._app_services.AXIsProcessTrusted.restype = ctypes.c_bool
-            self._app_services.AXUIElementCreateApplication.argtypes = [ctypes.c_int32]
-            self._app_services.AXUIElementCreateApplication.restype = ctypes.c_void_p
-            self._app_services.AXUIElementCopyAttributeValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-            self._app_services.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
-            self._cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-            self._cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-        except OSError:
-            self._available = False
-
-    def is_trusted(self):
-        if not self._available or not self._app_services:
-            return False
-        return bool(self._app_services.AXIsProcessTrusted())
-
-    def scan(self):
-        if not self._available:
-            return 'unsupported', []
-        if not self.is_trusted():
-            return 'denied', []
-        try:
-            out = subprocess.check_output(
-                ['pgrep', '-x', 'NotificationCenter'],
-                stderr=subprocess.DEVNULL,
-                timeout=1.5,
-            ).decode('utf-8', 'replace').strip()
-            if not out:
-                return 'allowed', []
-        except (subprocess.SubprocessError, OSError):
-            return 'allowed', []
-        return 'allowed', []

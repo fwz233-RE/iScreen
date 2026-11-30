@@ -1,10 +1,8 @@
-"""Bounded-lease system virtual microphone bridge (16 kHz mono PCM -> 48 kHz UAC2 / CoreAudio)."""
+"""Windows virtual microphone bridge (16 kHz mono PCM to 48 kHz UAC2)."""
 
 from array import array
 import ctypes
 from ctypes import wintypes
-import mmap
-import os
 import struct
 import sys
 from threading import Lock
@@ -326,70 +324,6 @@ class _WinWaveOutSink:
         self._device_name = ''
 
 
-class _MacShmSink:
-    """macOS POSIX shared-memory ring sink feeding IScreenAudioPlugIn.driver (/iscreen_vmic_16k)."""
-
-    RING_SAMPLES = 32768
-    HEADER_BYTES = 16
-    TOTAL_BYTES = HEADER_BYTES + RING_SAMPLES * 2
-
-    def __init__(self):
-        self._mm = None
-        self._device_name = ''
-
-    @property
-    def device_name(self):
-        return self._device_name
-
-    def open(self):
-        if sys.platform != 'darwin':
-            return False
-        if self._mm is not None:
-            return True
-        try:
-            libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
-            libc.shm_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint]
-            libc.shm_open.restype = ctypes.c_int
-            fd = libc.shm_open(b'/iscreen_vmic_16k', os.O_CREAT | os.O_RDWR, 0o600)
-            if fd < 0:
-                return False
-            try:
-                os.ftruncate(fd, self.TOTAL_BYTES)
-                self._mm = mmap.mmap(fd, self.TOTAL_BYTES, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
-                struct.pack_into('<I', self._mm, 0, 0x49534D43)
-                self._device_name = 'iScreen Virtual Microphone (CoreAudio)'
-                return True
-            finally:
-                os.close(fd)
-        except OSError:
-            self._mm = None
-            self._device_name = ''
-            return False
-
-    def write_pcm16k(self, pcm16_bytes):
-        if self._mm is None and not self.open():
-            return
-        n_samples = len(pcm16_bytes) // 2
-        if n_samples <= 0:
-            return
-        wpos = struct.unpack_from('<I', self._mm, 8)[0] % self.RING_SAMPLES
-        first = min(n_samples, self.RING_SAMPLES - wpos)
-        self._mm[self.HEADER_BYTES + wpos * 2:self.HEADER_BYTES + (wpos + first) * 2] = pcm16_bytes[:first * 2]
-        rem = n_samples - first
-        if rem > 0:
-            self._mm[self.HEADER_BYTES:self.HEADER_BYTES + rem * 2] = pcm16_bytes[first * 2:(first + rem) * 2]
-        struct.pack_into('<I', self._mm, 8, (wpos + n_samples) % self.RING_SAMPLES)
-
-    def close(self):
-        if self._mm is not None:
-            try:
-                self._mm.close()
-            except OSError:
-                pass
-            self._mm = None
-        self._device_name = ''
-
-
 def upsample_16k_to_48k(pcm16_bytes):
     if not pcm16_bytes or len(pcm16_bytes) < 2:
         return b''
@@ -422,10 +356,7 @@ class VirtualMicrophoneBridge:
         self._last_lease_sent = 0.0
         self._frames_received = 0
         self._rms_level = 0
-        self._sink = (
-            _WinUsbMicShmSink() if sys.platform == 'win32'
-            else (_MacShmSink() if sys.platform == 'darwin' else None)
-        )
+        self._sink = _WinUsbMicShmSink() if sys.platform == 'win32' else None
         self._on_state_change = on_state_change
         self._active_capturing = False
         self._last_reported_host_cap = False

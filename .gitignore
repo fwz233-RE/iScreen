@@ -16,6 +16,8 @@
 /.build/
 /build/
 source/host/desktop/macos/build/
+/iscreen-macos-build/
+/release-assets/
 photo-icons/firmware/*.bin
 **/__pycache__/
 *.py[cod]

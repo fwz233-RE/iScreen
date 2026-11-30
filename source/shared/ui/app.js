@@ -3,6 +3,10 @@
 
   const params = new URLSearchParams(window.location.search);
   const isFlyout = params.get('view') === 'flyout';
+  const windowsHost = window.chrome?.webview;
+  const macHost = window.webkit?.messageHandlers?.iscreen;
+  const isMac = !!macHost;
+  if (isMac) document.documentElement.classList.add('mac-host');
 
   const SEEDS = {
     iris: '#7C8CF8',
@@ -18,6 +22,11 @@
   let appState = {
     running: false,
     stopping: false,
+    supportsNotifications: !isMac,
+    supportsMic: !isMac,
+    supportsAutoStart: !isMac,
+    supportsBalance: !isMac,
+    supportsMemoryTrim: !isMac,
     discovering: false,
     usbPorts: [],
     deviceBadge: '',
@@ -25,12 +34,16 @@
     paired: false,
     hasApiKey: false,
     autoModeByScreen: true,
-    manualMode: 'sys_mic',
-    effectiveMode: 'sys_mic',
+    manualMode: isMac ? 'wake_word' : 'sys_mic',
+    effectiveMode: isMac ? 'wake_word' : 'sys_mic',
+    micDevice: '',
     micEndpoint: '',
     micCapturing: false,
+    micDriverBundled: false,
+    micDriverInstalled: false,
     micDriverReady: false,
     micProvisioning: false,
+    micDriverMessage: '',
     autoStart: false,
     displayAwake: true,
     sessionUnlocked: true,
@@ -43,6 +56,7 @@
     recentRecords: [],
     recentHits: [],
     voiceMetrics: '',
+    cloudMessage: '',
     themeMode: 'system',
     seedId: 'system',
     sysAccentHex: '#0067C0',
@@ -88,9 +102,8 @@
   }
 
   function sendHost(payload) {
-    if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(payload);
-    }
+    if (windowsHost) windowsHost.postMessage(payload);
+    else if (macHost) macHost.postMessage(payload);
   }
 
   // ==================== OKLCH / M3 DYNAMIC COLOR ENGINE ====================
@@ -212,6 +225,7 @@
   }
 
   function currentEffectiveMode() {
+    if (isMac) return appState.effectiveMode === 'sys_mic' ? 'sys_mic' : 'wake_word';
     if (appState.autoModeByScreen) {
       return (appState.displayAwake && appState.sessionUnlocked) ? 'sys_mic' : 'wake_word';
     }
@@ -219,6 +233,7 @@
   }
 
   function selectSegment(seg) {
+    if (!appState.supportsMic && seg !== 'wake_word') return;
     if (seg === 'auto') {
       appState.autoModeByScreen = true;
       appState.effectiveMode = currentEffectiveMode();
@@ -227,7 +242,7 @@
       const m = seg === 'wake_word' ? 'wake_word' : 'sys_mic';
       appState.autoModeByScreen = false;
       appState.manualMode = m;
-      appState.effectiveMode = m;
+      if (!isMac) appState.effectiveMode = m;
       sendHost({ cmd: 'select_work_mode', mode: m });
     }
     if (isFlyout) renderFlyout();
@@ -247,7 +262,7 @@
       stage.scrollTop = 0;
       stage.classList.toggle('stage-locked', tabId === 'rules');
     }
-    if (tabId === 'cloud' && appState.hasApiKey) {
+    if (tabId === 'cloud' && appState.hasApiKey && appState.supportsBalance) {
       sendHost({ cmd: 'refresh_balance', force: false });
     }
   }
@@ -257,16 +272,21 @@
     dragBar.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       if (e.target.closest('[data-no-drag="true"]') || e.target.closest('button')) return;
-      sendHost({ cmd: 'window_drag' });
+      if (!isMac) sendHost({ cmd: 'window_drag' });
     });
     dragBar.addEventListener('dblclick', (e) => {
       if (e.target.closest('button')) return;
-      sendHost({ cmd: 'window_max' });
+      if (!isMac) sendHost({ cmd: 'window_max' });
     });
 
     document.getElementById('btn-win-min').onclick = () => sendHost({ cmd: 'window_min' });
     document.getElementById('btn-win-max').onclick = () => sendHost({ cmd: 'window_max' });
     document.getElementById('btn-win-close').onclick = () => sendHost({ cmd: 'window_close' });
+    if (isMac) {
+      document.getElementById('mac-win-min').onclick = () => sendHost({ cmd: 'window_min' });
+      document.getElementById('mac-win-max').onclick = () => sendHost({ cmd: 'window_max' });
+      document.getElementById('mac-win-close').onclick = () => sendHost({ cmd: 'window_close' });
+    }
 
     document.querySelectorAll('.rail-item').forEach(btn => {
       btn.onclick = () => switchNavTab(btn.dataset.tab);
@@ -287,7 +307,7 @@
 
     document.getElementById('btn-req-perm').onclick = () => sendHost({ cmd: 'request_notif_perm' });
     const btnProvMic = document.getElementById('btn-provision-mic');
-    if (btnProvMic) btnProvMic.onclick = () => sendHost({ cmd: 'provision_mic_driver' });
+    if (btnProvMic) btnProvMic.onclick = () => sendHost({ cmd: isMac ? 'install_mic_driver' : 'provision_mic_driver' });
     document.getElementById('btn-reg-msix').onclick = () => sendHost({ cmd: 'register_sparse_msix' });
     document.getElementById('btn-jump-rules').onclick = () => switchNavTab('rules');
     document.getElementById('btn-scan-now').onclick = (e) => {
@@ -375,7 +395,9 @@
       hdrPill.className = 'conn-pill standby';
       devSub.textContent = appState.hasApiKey
         ? '已识别圆屏串口，点击右侧「启动服务」即可连接'
-        : '已识别圆屏串口，请先在「云端配对」保存密钥后启动';
+        : isMac
+          ? '可直接启动本地服务；语音助手和通知筛选需要 DeepSeek 密钥'
+          : '已识别圆屏串口，请先在「云端配对」保存密钥后启动';
     } else {
       hdrPill.textContent = '未连接';
       hdrPill.className = 'conn-pill offline';
@@ -396,13 +418,22 @@
     // 3-Segment Mode Selector
     const eff = currentEffectiveMode();
     const isWake = (eff === 'wake_word');
-    const activeSeg = appState.autoModeByScreen ? 'auto' : (isWake ? 'wake_word' : 'sys_mic');
+    const activeSeg = appState.autoModeByScreen ? 'auto' : (isMac ? appState.manualMode : (isWake ? 'wake_word' : 'sys_mic'));
     const glider = document.getElementById('mode-glider');
     glider.className = 'seg3-glider' + (activeSeg === 'sys_mic' ? ' pos-1' : (activeSeg === 'wake_word' ? ' pos-2' : ''));
 
     document.getElementById('seg-mode-auto').classList.toggle('active', activeSeg === 'auto');
     document.getElementById('seg-mode-sysmic').classList.toggle('active', activeSeg === 'sys_mic');
-    document.getElementById('seg-mode-wake').classList.toggle('active', activeSeg === 'wake_word');
+    const wakeSegment = document.getElementById('seg-mode-wake');
+    wakeSegment.classList.toggle('active', activeSeg === 'wake_word');
+    if (isMac) {
+      wakeSegment.querySelector('.seg3-sub').textContent = appState.hasApiKey
+        ? '常驻语音唤醒 · 通知独立设置'
+        : '语音助手需配置 DeepSeek 密钥';
+      document.querySelector('#seg-mode-auto .seg3-sub').textContent = '亮屏解锁直通 · 息屏锁屏唤醒';
+      const device = appState.micEndpoint || appState.micDevice || 'iScreen 麦克风';
+      document.querySelector('#seg-mode-sysmic .seg3-sub').textContent = '解锁时直通 ' + device;
+    }
 
     document.getElementById('live-mode-tag').textContent = isWake ? '当前生效：小智语音唤醒' : '当前生效：电脑麦克风';
 
@@ -410,7 +441,43 @@
     const sDot = document.getElementById('mode-status-dot');
     const sTxt = document.getElementById('mode-status-text');
     const btnProv = document.getElementById('btn-provision-mic');
-    if (isWake) {
+    document.getElementById('seg-mode-auto').disabled = !appState.supportsMic;
+    document.getElementById('seg-mode-sysmic').disabled = !appState.supportsMic;
+    if (isMac) {
+      const hasNativeMic = [appState.micDevice, appState.micEndpoint].includes('iScreen 麦克风');
+      const driverInstalled = !!appState.micDriverInstalled;
+      const driverBusy = !!appState.micProvisioning;
+      if (btnProv) {
+        btnProv.textContent = driverBusy ? '正在安装…' : '自动启用驱动';
+        const shouldShow = !!appState.micDriverBundled && (driverBusy || !hasNativeMic);
+        btnProv.classList.toggle('hidden', !shouldShow);
+        btnProv.disabled = driverBusy;
+      }
+      sDot.className = 'mode-status-dot ' + (appState.supportsMic && !driverBusy ? 'ok' : 'warn');
+      if (driverBusy) {
+        sTxt.textContent = '正在安装内置虚拟麦克风驱动，请在系统管理员授权框中确认…';
+      } else if (!appState.supportsMic) {
+        if (driverInstalled) {
+          sTxt.textContent = '驱动已安装，但 Core Audio 尚未列出「iScreen 麦克风」；可重启电脑或重新安装驱动。';
+        } else if (appState.micDriverMessage) {
+          sTxt.textContent = appState.micDriverMessage;
+        } else {
+          sTxt.textContent = 'Core Audio 未检测到 iScreen 麦克风；可启用随附驱动后使用直通。';
+        }
+      } else if (appState.micEndpoint && !isWake) {
+        sTxt.textContent = appState.micCapturing
+          ? `已接收圆屏音频；请在通话或录音应用内选择「${appState.micEndpoint}」。`
+          : `已连接「${appState.micEndpoint}」，等待圆屏音频；系统默认音频设备未改变。`;
+      } else if (activeSeg === 'wake_word') {
+        sTxt.textContent = '已选择小智唤醒。';
+      } else if (!appState.displayAwake || !appState.sessionUnlocked) {
+        sTxt.textContent = '息屏或锁屏时暂停音频直通，并恢复小智唤醒。';
+      } else if (!appState.running || !hasUsb) {
+        sTxt.textContent = '等待后台启动和圆屏连接；连接前不会启用音频直通。';
+      } else {
+        sTxt.textContent = `等待圆屏麦克风和「${appState.micDevice || 'iScreen 麦克风'}」就绪；未就绪时保留小智唤醒。`;
+      }
+    } else if (isWake) {
       sDot.className = 'mode-status-dot ok';
       sTxt.textContent = appState.autoModeByScreen
         ? '检测到屏幕关闭或锁屏，已自动释放电脑麦克风并启用「小智同学」离线唤醒'
@@ -437,18 +504,29 @@
     }
 
     // Preferences & Adaptive Permission Row
-    document.getElementById('sw-autostart').checked = !!appState.autoStart;
+    const autoStart = document.getElementById('sw-autostart');
+    autoStart.checked = !!appState.autoStart;
+    autoStart.disabled = !appState.supportsAutoStart;
+    if (isMac) {
+      autoStart.closest('.list-setting-row').querySelector('.setting-title').textContent = '登录时启动';
+      autoStart.closest('.list-setting-row').querySelector('.setting-desc').textContent = appState.autoStartDetail || '正在检查 macOS 登录项…';
+    }
+    document.getElementById('btn-reg-msix').classList.toggle('hidden', isMac);
+    document.getElementById('btn-trim-mem').classList.toggle('hidden', !appState.supportsMemoryTrim);
 
     const permAllowed = String(appState.notifPermStatus).toLowerCase() === 'allowed';
     const permChip = document.getElementById('perm-chip');
-    permChip.textContent = permAllowed ? '已授权' : '待授权';
+    permChip.textContent = !appState.supportsNotifications ? '暂不支持' : (permAllowed ? '已授权' : '待授权');
     permChip.className = permAllowed ? 'status-chip ok' : 'status-chip';
 
     const appCnt = (appState.discoveredApps || []).length;
-    document.getElementById('perm-detail-text').textContent = permAllowed
-      ? (appCnt > 0 ? ('已自动提取并适配 ' + appCnt + ' 个通知来源应用的点阵图标') : '权限已就绪，收到系统通知时自动提取应用图标')
-      : '开启系统通知访问后，即可自动提取任意软件图标并在圆屏展示点阵提醒';
-    document.getElementById('btn-req-perm').classList.toggle('hidden', permAllowed);
+    document.getElementById('perm-detail-text').textContent = !appState.supportsNotifications
+      ? 'macOS 版尚未接入系统通知中心。'
+      : permAllowed
+        ? (appCnt > 0 ? ('已自动提取并适配 ' + appCnt + ' 个通知来源应用的点阵图标') : '权限已就绪，收到系统通知时自动提取应用图标')
+        : '开启系统通知访问后，即可自动提取任意软件图标并在圆屏展示点阵提醒';
+    const reqPerm = document.getElementById('btn-req-perm');
+    reqPerm.classList.toggle('hidden', permAllowed || !appState.supportsNotifications);
 
     // Discovered Apps (Collapsible Single-Line Icon Strip + Full-Height Drawer)
     const disSet = new Set((appState.disabledSources || []).map(s => String(s).toLowerCase()));
@@ -463,7 +541,8 @@
 
     if (bentoLeft) bentoLeft.classList.toggle('sources-expanded', sourcesExpanded);
     if (drawerBody) drawerBody.classList.toggle('hidden', !sourcesExpanded);
-    if (btnScanNow) btnScanNow.classList.toggle('hidden', !sourcesExpanded);
+    if (btnScanNow) btnScanNow.classList.toggle('hidden', !sourcesExpanded || !appState.supportsNotifications
+      || (isMac && !permAllowed));
     if (sourcesTitle) sourcesTitle.textContent = sourcesExpanded ? '通知来源应用' : '通知来源';
     if (btnToggleSrc) {
       btnToggleSrc.textContent = sourcesExpanded ? '收起 ▴' : '展开 ▾';
@@ -474,10 +553,12 @@
     appsGrid.innerHTML = '';
     const apps = appState.discoveredApps || [];
     if (apps.length === 0) {
-      if (appsHint) appsHint.textContent = '收到通知时自动提取';
+      if (appsHint) appsHint.textContent = appState.supportsNotifications ? (isMac ? '等待可读通知' : '收到通知时自动提取') : '暂不支持';
       const empty = document.createElement('div');
       empty.className = 'inline-note';
-      empty.textContent = '当任意软件发出系统通知时，将自动提取图标并在此列出。';
+      empty.textContent = !appState.supportsNotifications ? '当前平台无法读取通知中心。' : isMac
+        ? '授权后，可读取的通知来源将在这里列出。'
+        : '当任意软件发出系统通知时，将自动提取图标并在此列出。';
       appsGrid.appendChild(empty);
     } else {
       let enabledCount = 0;
@@ -555,6 +636,9 @@
     }
 
     // Rules
+    document.getElementById('rule-detail').textContent = appState.supportsNotifications
+      ? '命中即变形上屏，旧通知自动去重'
+      : '可编辑规则；当前平台暂不会应用到系统通知';
     document.getElementById('rule-ver-badge').textContent = 'v' + (appState.ruleVersion || 1);
     const rulesHost = document.getElementById('rules-list');
     rulesHost.innerHTML = '';
@@ -639,8 +723,9 @@
           rec.app || '应用',
           rec.title || rec.app || '',
           rec.reason || '',
-          rec.matched ? '已上屏' : '已过滤',
-          !!rec.matched
+          rec.local ? '已记录' : !rec.matched ? '已过滤' : !isMac || rec.delivery === 'displayed' ? '已上屏'
+            : rec.delivery === 'dropped' ? '圆屏未显示' : rec.delivery === 'cancelled' ? '未确认 · 已停止等待' : '等待圆屏确认',
+          !!rec.matched && (!isMac || rec.delivery === 'displayed')
         ));
       });
     } else if (appState.liveNotifs && appState.liveNotifs.length > 0) {
@@ -650,18 +735,22 @@
           it.app_name || '应用',
           it.title || '(无标题)',
           it.body || it.subtitle || '',
-          '已去重',
+          isMac ? '已读取' : '已去重',
           false
         ));
       });
     } else {
       const empty = document.createElement('div');
       empty.className = 'list-empty';
-      empty.textContent = '等待新系统通知到达';
+      empty.textContent = appState.supportsNotifications ? '等待新系统通知到达' : 'macOS 版暂不支持通知转发';
       actHost.appendChild(empty);
     }
 
     // Cloud & Theme
+    if (isMac) {
+      document.getElementById('credentials-detail').textContent = 'DeepSeek 密钥保存在 macOS 钥匙串，用于余额查询、语音及通知筛选。';
+      document.getElementById('pairing-label').textContent = 'BaoCode 一次性配对链接（选填，用于语音助手）';
+    }
     document.getElementById('saved-key-pill').classList.toggle('hidden', !appState.hasApiKey);
     document.getElementById('input-api-key').placeholder = appState.hasApiKey
       ? '••••••••••••••••••••（已保存，留空保持不变）'
@@ -670,7 +759,7 @@
     const pairedChip = document.getElementById('paired-badge');
     pairedChip.textContent = appState.paired ? 'BaoCode 已配对' : '未配对语音';
     pairedChip.className = appState.paired ? 'status-chip ok' : 'status-chip';
-    document.getElementById('cloud-diag-text').textContent = appState.voiceMetrics || '';
+    document.getElementById('cloud-diag-text').textContent = appState.cloudMessage || appState.voiceMetrics || '';
 
     // DeepSeek Balance
     const balChip = document.getElementById('ds-balance-chip');
@@ -679,7 +768,14 @@
     const balDet = document.getElementById('ds-balance-detail');
     const btnBal = document.getElementById('btn-refresh-balance');
     const bStat = !appState.hasApiKey ? 'unconfigured' : (appState.dsBalanceStatus || 'idle');
-    if (bStat === 'unconfigured') {
+    if (!appState.supportsBalance) {
+      balChip.textContent = '暂不支持';
+      balChip.className = 'status-chip';
+      balAmt.textContent = '--';
+      balUpd.textContent = '';
+      balDet.textContent = 'macOS 版暂未提供余额查询。';
+      btnBal.disabled = true;
+    } else if (bStat === 'unconfigured') {
       balChip.textContent = '未配置';
       balChip.className = 'status-chip';
       balAmt.textContent = '--';
@@ -742,7 +838,7 @@
   function renderFlyout() {
     const eff = currentEffectiveMode();
     const isWake = (eff === 'wake_word');
-    const activeSeg = appState.autoModeByScreen ? 'auto' : (isWake ? 'wake_word' : 'sys_mic');
+    const activeSeg = appState.autoModeByScreen ? 'auto' : (isMac ? appState.manualMode : (isWake ? 'wake_word' : 'sys_mic'));
 
     document.getElementById('flyout-dot').className = appState.running ? 'flyout-dot online' : 'flyout-dot';
     const modeTitle = !appState.running ? '未启动' : (isWake ? '小智唤醒中' : '电脑麦克风');
@@ -752,16 +848,21 @@
       : '等待连接圆屏';
 
     const btn = document.getElementById('flyout-btn-toggle');
+    btn.disabled = !!appState.stopping || !!appState.discovering;
     btn.textContent = appState.running ? '停止' : '启动';
     btn.className = appState.running ? 'btn btn-tonal flyout-run-btn' : 'btn btn-filled flyout-run-btn';
 
+    document.getElementById('flyout-seg-auto').disabled = !appState.supportsMic;
+    document.getElementById('flyout-seg-sysmic').disabled = !appState.supportsMic;
     document.getElementById('flyout-seg-auto').classList.toggle('active', activeSeg === 'auto');
     document.getElementById('flyout-seg-sysmic').classList.toggle('active', activeSeg === 'sys_mic');
     document.getElementById('flyout-seg-wake').classList.toggle('active', activeSeg === 'wake_word');
 
     const list = document.getElementById('flyout-recent-list');
     list.innerHTML = '';
-    const hits = appState.recentHits && appState.recentHits.length ? appState.recentHits.slice(0, 4) : ['等待新通知到达…'];
+    const hits = appState.recentHits && appState.recentHits.length
+      ? appState.recentHits.slice(0, 4)
+      : [appState.supportsNotifications ? '等待新通知到达…' : 'macOS 版暂不支持通知转发'];
     hits.forEach(line => {
       const div = document.createElement('div');
       div.className = 'flyout-recent-item';
@@ -854,20 +955,25 @@
     startRoundVisualizer();
   }
 
-  if (window.chrome && window.chrome.webview) {
-    window.chrome.webview.addEventListener('message', (ev) => {
-      const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-      if (!msg) return;
-      if (msg.type === 'state' && msg.state) {
-        appState = Object.assign({}, appState, msg.state);
-        applyDynamicTheme();
-        if (isFlyout) renderFlyout();
-        else {
-          renderMain();
-          fitWindowToHomeOnce();
-        }
+  function receiveHost(msg) {
+    if (typeof msg === 'string') {
+      try { msg = JSON.parse(msg); } catch { return; }
+    }
+    if (!msg) return;
+    if (msg.type === 'tab' && !isFlyout) {
+      switchNavTab(msg.tab);
+    } else if (msg.type === 'state' && msg.state) {
+      appState = Object.assign({}, appState, msg.state);
+      applyDynamicTheme();
+      if (isFlyout) renderFlyout();
+      else {
+        renderMain();
+        fitWindowToHomeOnce();
       }
-    });
-    sendHost({ cmd: 'ui_ready', view: isFlyout ? 'flyout' : 'main' });
+    }
   }
+
+  if (windowsHost) windowsHost.addEventListener('message', ev => receiveHost(ev.data));
+  if (macHost) window.iScreenReceive = receiveHost;
+  if (windowsHost || macHost) sendHost({ cmd: 'ui_ready', view: isFlyout ? 'flyout' : 'main' });
 })();
